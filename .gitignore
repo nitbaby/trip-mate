@@ -7,6 +7,7 @@ node_modules/
 dist/
 .env
 data/
+data_backup/
 *.egg-info/
 playwright-report/
 test-results/
@@ -15,3 +16,4 @@ test-results/
 models/
 rag_report.html
 eval/results/
+~$*
