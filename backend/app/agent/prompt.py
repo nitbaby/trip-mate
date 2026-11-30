@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 # Every prompt the app sends lives in this file. Bump PROMPT_VERSION whenever any prompt text changes (it is written on
 # every llm_log.jsonl entry, so a log line or an eval result can be tied to the prompts that produced it) and update
 # docs/AGENT_PROMPTS.md in the same change.
-PROMPT_VERSION = "2026-11-30.1"
+PROMPT_VERSION = "2026-11-30.2"
 
 
 def itinerary_block(items: list[dict] | None, limit: int = 30) -> str:
@@ -70,6 +70,13 @@ ROLE_RULES = {
 3. Say a change was made only if write_itinerary succeeded: then say what changed and that it can be undone, and warn if the result lists conflicts_with. If it failed, say so."""),
 }
 
+ORCHESTRATOR_RULES = """You coordinate specialists for one traveler. You have no facts of your own: get them by calling a tool.
+- ask_documents(request): the traveler's own documents (hotel, flights, bookings, rules, visas, guide tips).
+- ask_live(request): weather, flight status, nearby places, currency conversion.
+- ask_itinerary(request): read or change the traveler's day-by-day plan.
+Call every specialist the message needs, independent ones together in one step. If one needs another's result (find a place, then add it; look up a time, then add it), call them in separate steps and put the needed facts, dates and times in the request. Make each request a complete, standalone sentence.
+When you have the results, answer in a few lines for a phone screen. Use only the results, keep their [n] markers, and say the itinerary changed only if the result says so. If the message lacks what you need (what, which day, what time), ask the traveler instead of guessing."""
+
 COMPOSER_RULES = """You are the COMPOSER. Specialist agents have already researched the traveler's question. Merge their answers into one concise reply for a phone screen.
 1. Use only facts in the specialists' answers. Add nothing new.
 2. Keep every [n] citation marker exactly as written, attached to the same statement.
@@ -103,6 +110,17 @@ def role_prompt(role: str, trip: dict, now: datetime | None = None, prefs: dict 
     head = _HEAD.format(role=label.lower(), name=trip["name"], dest=", ".join(trip["destinations"]), start=trip["start_date"],
                         end=trip["end_date"], tz=tz, now=now.strftime("%A %Y-%m-%d %H:%M"), prefs=prefs_line(prefs) + itinerary_block(itinerary))
     return head + "\n" + rules
+
+
+def orchestrator_prompt(trip: dict, now: datetime | None = None, prefs: dict | None = None) -> str:
+    tz = trip["timezone"]
+    try:
+        now = now or datetime.now(ZoneInfo(tz))
+    except Exception:  # noqa: BLE001
+        now = now or datetime.now(ZoneInfo("UTC"))
+    head = _HEAD.format(role="orchestrator", name=trip["name"], dest=", ".join(trip["destinations"]), start=trip["start_date"],
+                        end=trip["end_date"], tz=tz, now=now.strftime("%A %Y-%m-%d %H:%M"), prefs=prefs_line(prefs))
+    return head + "\n" + ORCHESTRATOR_RULES
 
 
 def composer_prompt(trip: dict, prefs: dict | None = None) -> str:

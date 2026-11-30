@@ -361,7 +361,26 @@ async def _rescue(turn: Turn, llm, full_text: str, failed: list[str]) -> AsyncIt
     yield {"type": "_rescued", "markers": [m for m in claims if m in ok and numbers_present(claims[m], turn.refs[int(m)]["text"], turn.evidence)]}
 
 
+async def _run_direct(turn: Turn, llm, a: str, msgs: list[dict], user_message: str) -> AsyncIterator[dict]:
+    """One specialist answers the user directly (no router call result is needed, no composer)."""
+    async for ev in run_agent(turn, llm, agent=a, system=role_prompt(a, turn.trip, prefs=turn.prefs, itinerary=turn.itinerary),
+                              allowed=AGENTS[a]["tools"], messages=msgs, stream_text=True, out={},
+                              prefetch=_prefetch(a, user_message), force_first_tool=_force(a, user_message)):
+        yield ev
+
+
 async def _answer_multi(turn: Turn, llm, history: list[dict], user_message: str) -> AsyncIterator[dict]:
+    if get_settings().orchestrator and get_settings().llm_provider != "demo":  # the demo model can't plan: it keeps the rule route
+        from .orchestrator import is_simple, run_orchestrator
+
+        one = is_simple(user_message)
+        if one:
+            async for ev in _run_direct(turn, llm, one[0], [*history, {"role": "user", "content": user_message}], user_message):
+                yield ev
+        else:
+            async for ev in run_orchestrator(turn, llm, history, user_message):
+                yield ev
+        return
     intents: list[str] = ["docs"]
     async for ev in _route(turn, llm, history, user_message):
         if ev["type"] == "_intents":
@@ -370,10 +389,7 @@ async def _answer_multi(turn: Turn, llm, history: list[dict], user_message: str)
             yield ev
     msgs = [*history, {"role": "user", "content": user_message}]
     if len(intents) == 1:  # the specialist answers the user directly: no extra composer call
-        a = intents[0]
-        async for ev in run_agent(turn, llm, agent=a, system=role_prompt(a, turn.trip, prefs=turn.prefs, itinerary=turn.itinerary),
-                                  allowed=AGENTS[a]["tools"], messages=msgs, stream_text=True, out={},
-                                  prefetch=_prefetch(a, user_message), force_first_tool=_force(a, user_message)):
+        async for ev in _run_direct(turn, llm, intents[0], msgs, user_message):
             yield ev
         return
     outs: dict[str, dict] = {a: {} for a in intents}

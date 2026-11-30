@@ -23,7 +23,8 @@ ITIN = re.compile(r"\b(add|book|schedule|cancel|remove|delete|move|reschedule|ch
                   r"things to do|what should i do|what do i have|\bactivit(?:y|ies)\b|sightseeing", re.IGNORECASE)
 # patterns that mean "look it up in my documents" even when a live or itinerary word is also present
 ADD_REQUEST = re.compile(r"^\W*(?:please |can you |could you )?(?:add|schedule|book|create|put)\b|"
-                         r"\b(?:add|schedule|put)\b.{0,60}\b(?:to|on|in) (?:my |the )?(?:itinerary|schedule|plan)\b", re.IGNORECASE)
+                         r"\b(?:add|schedule|put)\b.{0,60}\b(?:to|on|in) (?:my |the )?(?:itinerary|schedule|plan)\b|"
+                         r"\b(?:and|also)\s+(?:also\s+)?(?:add|schedule)\b", re.IGNORECASE)
 DOCS_STRONG = re.compile(r"check-?\s?out|check-?\s?in|breakfast|\brules?\b|\bvisas?\b|customs|medic|policy|baggage|luggage|"
                          r"cancellation|passport|confirmation|booking ref|wi-?fi|document|\bpdf\b|"
                          r"\bterminal\b|\bbags?\b|\bseat|boarding|\bfly\b|outbound|return flight|\btips?\b|\bguide\b|suica|pasmo|"
