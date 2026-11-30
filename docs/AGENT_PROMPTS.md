@@ -1,6 +1,6 @@
 # TripMate agent prompts
 
-Where the LLM is used and the exact prompts it gets. The prompts live in code: `backend/app/agent/prompt.py` (specialists, composer), `backend/app/agent/router.py` (router) and `backend/app/agent/verify.py` (verifier judge). **Where this document and the code disagree, the code wins**; fix the document.
+Where the LLM is used and the exact prompts it gets. All prompts live in one file, `backend/app/agent/prompt.py` (specialists, composer, router, verifier judge), with a `PROMPT_VERSION` string that is bumped on every prompt change and written on every `llm_log.jsonl` entry (`prompt_version`). `router.py` and `verify.py` re-export `ROUTER_PROMPT` and `JUDGE_PROMPT` from there. **Where this document and the code disagree, the code wins**; fix the document.
 
 TripMate always runs in multi-agent mode (router -> specialists -> composer -> verifier). See `docs/ARCHITECTURE.md` section 2 for the flow.
 
@@ -8,12 +8,12 @@ TripMate always runs in multi-agent mode (router -> specialists -> composer -> v
 
 | Block | LLM? | Prompt | LLM calls per question |
 |---|---|---|---|
-| Router | Yes (default `ROUTER_MODE=llm`; with `rules` only when no rule matches; the demo provider never) | `ROUTER_PROMPT` in `router.py` | 1 short call, no tools |
+| Router | Yes (default `ROUTER_MODE=llm`; with `rules` only when no rule matches; the demo provider never) | `ROUTER_PROMPT` in `prompt.py` | 1 short call, no tools |
 | Documents agent | Yes | `ROLE_RULES["docs"]` | loop of up to 8 steps, tool `search_docs` |
 | Live information agent | Yes | `ROLE_RULES["live"]` | loop, tools `search_docs`, `get_flight_status`, `get_weather`, `search_places`, `convert_currency` |
 | Itinerary agent | Yes | `ROLE_RULES["itinerary"]` | loop, tools `read_itinerary`, `write_itinerary` |
 | Composer | Yes, only when the router picked several intents | `COMPOSER_RULES` | 1 call, no tools |
-| Verifier | Mostly deterministic (word and number overlap). The LLM judge is optional: `VERIFIER_LLM_RESCUE=true` | `JUDGE_PROMPT` in `verify.py` | 0 or 1 call |
+| Verifier | Mostly deterministic (word and number overlap). The LLM judge is optional: `VERIFIER_LLM_RESCUE=true` | `JUDGE_PROMPT` in `prompt.py` | 0 or 1 call |
 
 No LLM is used by the guardrails, the MCP client, ingestion, chunking or embeddings.
 

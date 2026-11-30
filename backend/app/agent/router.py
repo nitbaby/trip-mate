@@ -5,6 +5,8 @@ the safest default is "look in the traveler's documents and admit if it isn't th
 import json
 import re
 
+from .prompt import ROUTER_PROMPT  # noqa: F401 - prompts live in prompt.py; re-exported here
+
 AGENTS = {
     "docs": {"label": "Documents agent", "tools": {"search_docs"}},
     # live also gets search_docs (read-only) to resolve "my flight" / "my hotel" from the documents
@@ -54,12 +56,6 @@ def matched_any(message: str) -> bool:
     return bool(DOCS_WEAK.search(message)) and not NEAR_HINT.search(message)
 
 
-ROUTER_PROMPT = """You route questions for a travel assistant. Decide which specialists are needed to answer the traveler's latest message.
-- "docs": the traveler's own documents and the travel guide: hotel, flights, bookings, rules, visas, customs, etiquette, tipping, local practices, transport and safety tips, emergency numbers.
-- "live": only current, changing information: weather, flight status, nearby places or food, currency conversion.
-- "itinerary": reading or changing the traveler's day-by-day plan.
-Questions about how things normally work or what is customary are "docs", not "live". Choose only what is needed. If unsure, answer docs.
-Reply with JSON only, for example {"intents": ["live"]}."""
 
 
 def widen_fallback(intents: list[str]) -> list[str]:

@@ -26,6 +26,9 @@ def test_log_records_llm_calls_and_tool_calls(client, trip, monkeypatch):
     llm = [r for r in rows if r["kind"] == "llm"]
     tools = [r for r in rows if r["kind"] == "tool"]
     assert len(llm) == 1 and llm[0]["agent"] == "docs" and llm[0]["conversation_id"] == "log1" and llm[0]["trip_id"] == trip
+    from app.agent.prompt import PROMPT_VERSION
+
+    assert llm[0]["prompt_version"] == PROMPT_VERSION
     assert "documents agent" in llm[0]["system"] and llm[0]["tools_offered"] == ["search_docs"]
     assert llm[0]["reply_text"].startswith("Check-out is 11:00 AM") and llm[0]["error"] is None and llm[0]["seconds"] >= 0
     assert any("passage" in m or "check-out" in m.lower() for m in llm[0]["messages"])  # the prefetched search result went in
