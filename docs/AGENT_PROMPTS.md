@@ -103,8 +103,8 @@ The file contains your documents' text, so keep it on this machine. Sensitive va
 
 
 
-## 8. Orchestrator (added 2026-11-30, `ORCHESTRATOR=true`, prompt version 2026-11-30.5)
-Replaced the router and the composer (both removed). One LLM loop (at most 4 steps) whose tools are the specialists: `ask_documents(request)`, `ask_live(request)`, `ask_itinerary(request)`. Each call runs the specialist of section 3 as a sub-agent (own prompt, own tool allowlist, prefetch, forced first write for an "add ..." request); its answer comes back as the tool result, so a later call can use an earlier answer ("find a place" -> "add it"). Independent calls in one step run in parallel. The orchestrator writes the final answer.
+## 8. Orchestrator (added 2026-11-30, prompt version 2026-11-30.5)
+Replaced the router and the composer (both removed). One LLM loop (at most 5 steps) whose tools are the specialists: `ask_documents(request)`, `ask_live(request)`, `ask_itinerary(request)`. Each call runs the specialist of section 3 as a sub-agent (own prompt, own tool allowlist, prefetch, forced first write for an "add ..." request); its answer comes back as the tool result, so a later call can use an earlier answer ("find a place" -> "add it"). Independent calls in one step run in parallel. The orchestrator writes the final answer.
 Skipped when one rule clearly settles the question (`orchestrator.is_simple`): the specialist then answers directly with no extra call. The demo provider keeps the rule route. If the model calls no specialist on its first step, the specialists the rules pick run anyway. The last step offers no tools.
 ```
 You coordinate specialists for one traveler. You have no facts of your own: get them by calling a tool.
