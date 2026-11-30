@@ -25,7 +25,7 @@ export default function SettingsPage() {
         {status.data && (
           <>
             <p className="mb-2 text-sm text-slate-500">
-              Assistant: <strong>{status.data.llm_provider}</strong> {status.data.llm_configured ? "✓ ready" : "✗ no API key set"} · Live data: <strong>{status.data.live_mode}</strong>
+              Assistant: <strong>{status.data.llm_provider}</strong>{status.data.llm_model ? <> · model <strong>{status.data.llm_model}</strong>{status.data.llm_local ? " (runs on this computer)" : ""}</> : null} {status.data.llm_configured ? "✓ ready" : "✗ no API key set"} · Live data: <strong>{status.data.live_mode}</strong>
             </p>
             {status.data.llm_limits && (
               <p className="mb-2 text-sm text-slate-500">
@@ -71,7 +71,9 @@ export default function SettingsPage() {
         <ul className="list-disc space-y-1 pl-5 text-sm text-slate-600 dark:text-slate-300">
           <li>Your documents and API keys stay on the trip server, not on this phone.</li>
           <li>Passport, booking and card numbers are masked here until you tap Reveal, and are never sent to the assistant.</li>
-          <li>Your questions and short passages from your documents are sent to the assistant provider (<strong>{status.data?.llm_provider ?? "…"}</strong>) to write answers.</li>
+          <li>{status.data?.llm_local
+            ? <>Your questions and short passages from your documents go to the model <strong>{status.data.llm_model}</strong>, which runs on this computer.</>
+            : <>Your questions and short passages from your documents are sent to the assistant provider (<strong>{status.data?.llm_provider ?? "…"}{status.data?.llm_model ? `, ${status.data.llm_model}` : ""}</strong>) to write answers.</>}</li>
           <li>Live lookups (flights, weather, places, exchange rates) go to the services listed above.</li>
         </ul>
       </section>

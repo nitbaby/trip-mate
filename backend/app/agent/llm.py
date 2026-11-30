@@ -7,6 +7,7 @@ import json
 import math
 import uuid
 from collections.abc import AsyncIterator
+from urllib.parse import urlparse
 
 import anthropic
 import httpx
@@ -318,6 +319,20 @@ def parse_extra_headers(raw: str) -> dict[str, str]:
     if not isinstance(data, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in data.items()):
         raise ValueError("LLM_EXTRA_HEADERS must be a JSON object of string names to string values")
     return data
+
+
+def model_info(s: Settings) -> tuple[str, bool]:
+    """(model name, runs on this computer?) for the Settings screen. Not a secret: it is the name in .env, never a key."""
+    if s.llm_provider == "demo":
+        return "demo stand-in (not an AI)", True
+    if s.llm_provider == "gemini":
+        return s.gemini_model, False
+    if s.llm_provider == "anthropic":
+        return s.anthropic_model, False
+    if s.llm_provider == "openai":
+        host = urlparse(s.llm_base_url).hostname or ""
+        return s.llm_model, host in ("localhost", "127.0.0.1", "::1")
+    return "", False
 
 
 def build_llm(s: Settings):

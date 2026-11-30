@@ -16,7 +16,7 @@ export interface ItineraryItem {
 export interface TripDetail extends Trip { itinerary: ItineraryItem[]; documents: TripDoc[] }
 export interface Integration { name: string; provider: string; mode: string; last_contacted: string | null }
 export interface StatusInfo {
-  live_mode: string; llm_provider: string; llm_configured: boolean; integrations: Integration[];
+  live_mode: string; llm_provider: string; llm_model?: string; llm_local?: boolean; llm_configured: boolean; integrations: Integration[];
   llm_limits?: { rpm: number; daily_limit: number; requests_today: number | null; model: string } | null;
 }
 export interface ChunkView {

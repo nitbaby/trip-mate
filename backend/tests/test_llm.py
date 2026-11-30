@@ -275,3 +275,29 @@ def test_local_llm_read_timeout_is_configurable():
     o = build_llm(Settings(_env_file=None, llm_provider="openai", llm_api_key="k", llm_model="m",
                            llm_base_url="http://localhost:8080/v1", llm_timeout_seconds=180))
     assert o.client.timeout.read == 180
+
+
+def test_model_info_names_the_model_and_whether_it_is_local():
+    from app.agent.llm import model_info
+
+    assert model_info(Settings(_env_file=None, llm_provider="gemini")) == ("gemini-3.5-flash-lite", False)
+    assert model_info(Settings(_env_file=None, llm_provider="openai", llm_model="llama3.1:8b",
+                               llm_base_url="http://localhost:11434/v1")) == ("llama3.1:8b", True)
+    assert model_info(Settings(_env_file=None, llm_provider="openai", llm_model="vllm/mistralai/Mistral-7B-Instruct-v0.3",
+                               llm_base_url="http://gw.example/v1")) == ("vllm/mistralai/Mistral-7B-Instruct-v0.3", False)
+    assert model_info(Settings(_env_file=None, llm_provider="demo"))[1] is True
+
+
+def test_status_and_health_report_the_model(client, monkeypatch):
+    from app import config
+
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("LLM_MODEL", "llama3.1:8b")
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("LLM_API_KEY", "ollama")
+    config.get_settings.cache_clear()
+    h = client.get("/api/health").json()
+    assert h["llm_model"] == "llama3.1:8b" and h["llm_local"] is True
+    tid = client.post("/api/trips", json={"name": "T", "destinations": ["X"], "start_date": "2026-01-01", "end_date": "2026-01-02"}).json()["id"]
+    st = client.get(f"/api/trips/{tid}/status").json()
+    assert st["llm_model"] == "llama3.1:8b" and st["llm_local"] is True and "ollama" not in str(st)  # the model name is shown, the key is not
