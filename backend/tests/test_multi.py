@@ -291,7 +291,7 @@ def test_an_add_request_that_writes_nothing_is_flagged_even_if_the_text_does_not
 
 def test_an_empty_model_reply_is_reported_not_saved_as_blank(client, trip):
     """Seen with a gateway that streamed nothing back: the user got an empty message and no explanation."""
-    llm = ScriptedLLM([{"text": ""}] * 3)
+    llm = ScriptedLLM([{"text": ""}] * 5)  # the forced write is retried once, so one more model call than before
     ev = chat(client, trip, "Can you add a plan for India Gate visit at 4 pm on Feb 10th?", llm, cid="empty1")
     said = "".join(e["text"] for e in ev if e["type"] == "token")
     assert "returned no answer" in said and "NOT changed" in said and ev[-1]["type"] == "done"

@@ -74,3 +74,26 @@ test("5. a question the documents cannot really answer is flagged with the low-c
   await expect(page.getByText(/Low confidence: this may not be fully supported/)).toBeVisible();
   await expect(page.getByText("P48213907")).toHaveCount(0); // the masked passport value never reaches the chat
 });
+
+test("6. create a trip by chatting: the assistant proposes, the trip exists only after you confirm", async () => {
+  await page.goto("/");
+  await page.getByLabel("Describe your trip").fill("A trip to Kyoto from 2026-12-10 to 2026-12-17");
+  await page.getByRole("button", { name: "Send" }).click();
+  const proposal = page.getByTestId("trip-proposal");
+  await expect(proposal).toBeVisible({ timeout: 30_000 });
+  await expect(proposal).toContainText("Kyoto trip");
+  await expect(proposal).toContainText("Asia/Tokyo"); // zone comes from the destination table, not the model
+  await expect(page.getByRole("list", { name: "Your trips" }).getByText("Kyoto trip")).toHaveCount(0); // nothing created yet
+  await proposal.getByRole("button", { name: "Create this trip" }).click();
+  await page.waitForURL(/\/docs$/);
+  await page.goto("/");
+  await expect(page.getByRole("list", { name: "Your trips" }).getByText("Kyoto trip")).toHaveCount(1);
+});
+
+test("7. a chat message with no dates gets a question, not a trip", async () => {
+  await page.goto("/");
+  await page.getByLabel("Describe your trip").fill("I want to go somewhere nice");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText(/Where are you going/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("trip-proposal")).toHaveCount(0);
+});

@@ -147,6 +147,7 @@ async def run_agent(turn: Turn, llm, *, agent: str | None, system: str, allowed:
     messages = list(messages)
     accumulated, last_text = "", ""
     exhausted = True
+    force_pending, nudged = force_first_tool, False   # the forced first step is retried once if the model answers in text instead
     for it in range(max_iter):
         final, last_text = None, ""
         if it == 0 and prefetch and any(t["name"] == prefetch[0] for t in tools):
@@ -156,24 +157,38 @@ async def run_agent(turn: Turn, llm, *, agent: str | None, system: str, allowed:
                                   "input": prefetch[1], "synthetic": True}], "stop_reason": "tool_use"}
         else:
             turn.llm_calls += 1
-        forced = {"force_tool": force_first_tool} if it == 0 and force_first_tool and any(t["name"] == force_first_tool for t in tools) else {}
+        forced = {"force_tool": force_pending} if force_pending and any(t["name"] == force_pending for t in tools) else {}
         # the forced step offers only that tool: servers differ in how strictly they honour a named tool_choice
-        call_tools = [_strict_create(t) for t in tools if t["name"] == force_first_tool] if forced else tools
+        call_tools = [_strict_create(t) for t in tools if t["name"] == force_pending] if forced else tools
         async for kind, payload in (_none() if final else llm.turn(system, call_tools, messages, **forced)):
             if kind == "wait":  # the adapter is queued for the rate limit or backing off: tell the UI
                 yield {"type": "waiting", **payload, **tag}
             elif kind == "text":
                 last_text += payload
                 accumulated += payload
-                if stream_text:
+                if stream_text and not forced:  # a forced step should be a tool call: its text is held back (it may be a false "I added it")
                     turn.streamed += payload
                     yield {"type": "token", "text": payload}
             else:
                 final = payload
         if final is None:
             raise RuntimeError("LLM returned no final message")
-        messages.append({"role": "assistant", "content": final["content"]})
         tool_uses = [b for b in final["content"] if b["type"] == "tool_use"]
+        if forced and not tool_uses and not nudged and CHANGE_CLAIM.search(last_text):
+            # the model wrote prose claiming the change instead of calling the tool (small models do, esp. when the message also asks
+            # a question): drop that text and ask once more. A reply that asks for missing details is NOT retried: it is the right answer.
+            nudged = True
+            accumulated = ""
+            last = messages[-1]
+            if last["role"] == "user" and isinstance(last["content"], str):
+                messages[-1] = {**last, "content": last["content"] + f"\n\n(Call {force_pending} now with the details above. Do not answer in text.)"}
+            continue
+        if forced and not tool_uses and stream_text and last_text:  # still no call: show what the model said (the NOT-changed note follows)
+            turn.streamed += last_text
+            yield {"type": "token", "text": last_text}
+        messages.append({"role": "assistant", "content": final["content"]})
+        if tool_uses:
+            force_pending = None
         if not tool_uses:
             exhausted = False
             break

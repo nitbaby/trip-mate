@@ -148,3 +148,12 @@ def test_status_reports_flights_mock_under_real_mode(client, tid, monkeypatch):
     config.get_settings.cache_clear()
     items = {i["name"]: i for i in client.get(f"/api/trips/{tid}/status").json()["integrations"]}
     assert items["flight"]["mode"] == "mock" and items["weather"]["mode"] == "real" and items["fx"]["mode"] == "real"
+
+
+def test_mock_places_resolve_a_full_street_address_to_the_most_specific_anchor():
+    from app.tools.places import resolve_origin
+
+    addr = "2-14-5 Kabukicho, Shinjuku-ku, Tokyo 160-0021, Japan"  # contains "tokyo", "shinjuku" and "kabukicho"
+    assert resolve_origin(addr, None, None) == (35.6954, 139.7040)
+    assert resolve_origin("Shinjuku Granbell Hotel", None, None) == (35.6954, 139.7040)
+    assert resolve_origin("Tokyo", None, None) == (35.6762, 139.6503)

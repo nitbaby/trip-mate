@@ -46,6 +46,10 @@ class DemoLLM:
                 yield "text", w
             yield "final", {"content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}
             return
+        if "set up a new trip" in system:  # the Trips home chat: propose a trip from "... to <City> from YYYY-MM-DD to YYYY-MM-DD"
+            async for x in self._new_trip(messages):
+                yield x
+            return
         have = {t["name"] for t in tools}
         q = next(m["content"] for m in reversed(messages) if m["role"] == "user" and isinstance(m["content"], str)).lower()
         results = _tool_results(messages)
@@ -89,6 +93,24 @@ class DemoLLM:
         blocks = [{"type": "text", "text": text}] if text else []
         for i, (n, a) in enumerate(calls):
             blocks.append({"type": "tool_use", "id": f"demo_{abs(hash((n, i, len(messages)))) % 10**8}", "name": n, "input": a})
+        yield "final", {"content": blocks, "stop_reason": "tool_use" if calls else "end_turn"}
+
+    async def _new_trip(self, messages: list[dict]) -> AsyncIterator[tuple[str, object]]:
+        raw = next(m["content"] for m in reversed(messages) if m["role"] == "user" and isinstance(m["content"], str))
+        text, calls = "", []
+        if _tool_results(messages):
+            text = "I propose this trip. Please check it and press Create this trip, or tell me what to change."
+        else:
+            dates = re.findall(r"\d{4}-\d{2}-\d{2}", raw)
+            m = re.search(r"\b(?:to|in|visit|visiting)\s+([A-Z][A-Za-z]+(?: [A-Z][A-Za-z]+)?)", raw)
+            if len(dates) >= 2 and m:
+                calls = [("create_trip", {"name": f"{m.group(1)} trip", "destinations": [m.group(1)], "start_date": dates[0], "end_date": dates[1]})]
+            else:
+                text = "Where are you going, and on which dates (first and last day)?"
+        for w in re.findall(r"\S+\s*", text):
+            yield "text", w
+        blocks = ([{"type": "text", "text": text}] if text else []) + [
+            {"type": "tool_use", "id": f"demo_trip_{i}", "name": n, "input": a} for i, (n, a) in enumerate(calls)]
         yield "final", {"content": blocks, "stop_reason": "tool_use" if calls else "end_turn"}
 
     @staticmethod

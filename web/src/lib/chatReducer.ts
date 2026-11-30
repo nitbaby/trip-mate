@@ -40,8 +40,10 @@ function fold(m: AssistantMessage, e: ChatEvent): AssistantMessage {
       return { ...m, itinerary: [...m.itinerary, { itemId: e.itemId, action: e.action, undoId: e.undoId }] };
     case "error":
       return { ...m, status: "error", error: { message: e.message, retryable: e.retryable } };
+    case "trip_proposed":
+      return { ...m, proposal: e.trip };
     case "done":
-      return { ...m, id: e.messageId, status: "done", quota: e.quota };
+      return { ...m, id: e.messageId ?? m.id, status: "done", quota: e.quota };
   }
 }
 

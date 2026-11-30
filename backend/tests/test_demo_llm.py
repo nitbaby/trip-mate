@@ -101,3 +101,13 @@ def test_demo_provider_multi_agent_flows_and_compound_question(client, monkeypat
     # compound query; citations through the composer are covered in test_multi.py)
     assert "Forecast for" in answer and ("Check-out" in answer or "couldn't find" in answer)
     assert ev[-1]["type"] == "done" and ev[-1]["llmCalls"] == 4
+
+
+def test_demo_llm_proposes_a_trip_from_dates_and_asks_when_they_are_missing(client):
+    from tests.test_trip_chat import post, text
+
+    ev = post(client, __import__("app.agent.demo_llm", fromlist=["DemoLLM"]).DemoLLM(), ("user", "A trip to Kyoto from 2026-12-10 to 2026-12-17"))
+    assert [e["trip"]["timezone"] for e in ev if e["type"] == "trip_proposed"] == ["Asia/Tokyo"]
+    assert "Create this trip" in text(ev) and client.get("/api/trips").json() == []
+    ev = post(client, __import__("app.agent.demo_llm", fromlist=["DemoLLM"]).DemoLLM(), ("user", "somewhere nice"))
+    assert not [e for e in ev if e["type"] == "trip_proposed"] and "Where are you going" in text(ev)

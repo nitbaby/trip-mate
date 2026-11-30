@@ -1,3 +1,4 @@
+export type TripProposal = Omit<Trip, "id">;
 export interface Trip {
   id: string; name: string; destinations: string[]; start_date: string; end_date: string; timezone: string;
 }
@@ -39,7 +40,8 @@ export type ChatEvent =
   | { type: "itinerary_updated"; itemId: string; action: "created" | "updated" | "deleted"; undoId?: string }
   | { type: "error"; code: string; message: string; retryable: boolean }
   | { type: "waiting"; seconds: number; reason: "rate_limit" | "retry"; agent?: string }
-  | { type: "done"; messageId: string; llmCalls?: number; toolCalls?: number; quota?: { used: number; limit: number } };
+  | { type: "trip_proposed"; trip: TripProposal }   // new-trip chat: shown for confirmation, nothing is created yet
+  | { type: "done"; messageId?: string; llmCalls?: number; toolCalls?: number; quota?: { used: number; limit: number } };
 
 export interface ToolCall { id: string; name: string; label: string; status: "running" | "ok" | "failed"; summary?: string; agent?: string }
 export interface AgentRun { name: string; label: string; status: "running" | "done" }
@@ -53,6 +55,7 @@ export interface AssistantMessage {
   confidence?: "high" | "low" | "none"; verify?: string;
   itinerary: { itemId: string; action: string; undoId?: string }[];
   error?: { message: string; retryable: boolean };
+  proposal?: TripProposal;                                        // new-trip chat: the trip the assistant proposes
   status: "streaming" | "done" | "error" | "stopped";
 }
 export type ChatMessage = UserMessage | AssistantMessage;
