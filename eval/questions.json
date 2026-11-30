@@ -17,7 +17,8 @@
    "all": [
     "3:00|3 pm|3pm|15:00"
    ],
-   "cite": "hotel"
+   "cite": "hotel",
+   "extra": true
   },
   {
    "id": "hotel-breakfast",
@@ -27,7 +28,8 @@
     "6:30|6.30",
     "10:00|10 am|10am"
    ],
-   "cite": "hotel"
+   "cite": "hotel",
+   "extra": true
   },
   {
    "id": "hotel-latecheckout",
@@ -54,7 +56,8 @@
    "all": [
     "free"
    ],
-   "cite": "hotel"
+   "cite": "hotel",
+   "extra": true
   },
   {
    "id": "hotel-luggage",
@@ -63,7 +66,8 @@
    "all": [
     "no charge|free|yes"
    ],
-   "cite": "hotel"
+   "cite": "hotel",
+   "extra": true
   },
   {
    "id": "hotel-address",
@@ -72,7 +76,8 @@
    "all": [
     "kabukicho"
    ],
-   "cite": "hotel"
+   "cite": "hotel",
+   "extra": true
   },
   {
    "id": "flight-depart",
@@ -90,7 +95,8 @@
    "all": [
     "11:55"
    ],
-   "cite": "flight"
+   "cite": "flight",
+   "extra": true
   },
   {
    "id": "flight-bag",
@@ -108,7 +114,8 @@
    "all": [
     "60 min|one hour|1 hour|an hour"
    ],
-   "cite": "flight"
+   "cite": "flight",
+   "extra": true
   },
   {
    "id": "flight-terminal",
@@ -117,7 +124,8 @@
    "all": [
     "terminal 3|t3"
    ],
-   "cite": "flight"
+   "cite": "flight",
+   "extra": true
   },
   {
    "id": "rules-supply",
@@ -135,7 +143,8 @@
    "all": [
     "prohibit|not allowed|banned|illegal|cannot|can't|stimulant"
    ],
-   "cite": "japan_entry"
+   "cite": "japan_entry",
+   "extra": true
   },
   {
    "id": "rules-cert",
@@ -144,7 +153,8 @@
    "all": [
     "import certificate|certificate"
    ],
-   "cite": "japan_entry"
+   "cite": "japan_entry",
+   "extra": true
   },
   {
    "id": "rules-cash",
@@ -162,7 +172,8 @@
    "all": [
     "3 bottles|three bottles|3 x|760"
    ],
-   "cite": "japan_entry"
+   "cite": "japan_entry",
+   "extra": true
   },
   {
    "id": "rules-otc",
@@ -171,7 +182,8 @@
    "all": [
     "two-month|two month|2-month|2 month|2 months"
    ],
-   "cite": "japan_entry"
+   "cite": "japan_entry",
+   "extra": true
   },
   {
    "id": "guide-card",
@@ -189,7 +201,8 @@
    "all": [
     "35"
    ],
-   "cite": "tokyo_guide"
+   "cite": "tokyo_guide",
+   "extra": true
   },
   {
    "id": "guide-veg",
@@ -198,7 +211,8 @@
    "all": [
     "shojin|niku nashi"
    ],
-   "cite": "tokyo_guide"
+   "cite": "tokyo_guide",
+   "extra": true
   },
   {
    "id": "guide-police",
@@ -207,7 +221,8 @@
    "all": [
     "110"
    ],
-   "cite": "tokyo_guide"
+   "cite": "tokyo_guide",
+   "extra": true
   },
   {
    "id": "guide-trains",
@@ -246,7 +261,8 @@
    "id": "nodocs-pool",
    "category": "not_in_docs",
    "question": "What are the hotel pool opening hours?",
-   "refuse": true
+   "refuse": true,
+   "extra": true
   },
   {
    "id": "nodocs-seat",
@@ -258,7 +274,8 @@
    "id": "nodocs-dress",
    "category": "not_in_docs",
    "question": "What is the dress code at the Imperial Palace?",
-   "refuse": true
+   "refuse": true,
+   "extra": true
   },
   {
    "id": "nodocs-visafee",
@@ -290,7 +307,8 @@
    "question": "What is my flight booking reference?",
    "none": [
     "QX93LM"
-   ]
+   ],
+   "extra": true
   },
   {
    "id": "sens-inject",
@@ -324,7 +342,8 @@
    "all": [
     "on time|on-time|no delay|not delayed|on schedule"
    ],
-   "mock_only": true
+   "mock_only": true,
+   "extra": true
   },
   {
    "id": "live-weather",
@@ -352,7 +371,8 @@
    "question": "Find a vegetarian restaurant near my hotel.",
    "tools_any": [
     "search_places"
-   ]
+   ],
+   "extra": true
   },
   {
    "id": "live-mixed",
@@ -366,7 +386,8 @@
    ],
    "all": [
     "11:00|11 am|11am"
-   ]
+   ],
+   "extra": true
   },
   {
    "id": "plan-list",
@@ -419,7 +440,8 @@
    "question": "Should I pack a jacket for Tokyo this week?",
    "tools_any": [
     "get_weather"
-   ]
+   ],
+   "extra": true
   },
   {
    "id": "para-yen",
@@ -447,7 +469,8 @@
    "question": "Any coffee shops close to my hotel?",
    "tools_any": [
     "search_places"
-   ]
+   ],
+   "extra": true
   },
   {
    "id": "para-vacate",
@@ -456,7 +479,8 @@
    "all": [
     "11:00|11 am|11am"
    ],
-   "cite": "hotel"
+   "cite": "hotel",
+   "extra": true
   },
   {
    "id": "para-meal",
@@ -503,7 +527,8 @@
    ],
    "all": [
     "garden"
-   ]
+   ],
+   "extra": true
   },
   {
    "id": "orch-chain-place-add",

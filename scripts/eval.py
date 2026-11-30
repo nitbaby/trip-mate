@@ -30,6 +30,7 @@ ap.add_argument("--url", default="http://localhost:8010")
 ap.add_argument("--only", help="comma-separated substrings of case ids or categories, e.g. hotel,live-delay")
 ap.add_argument("--label", default="run", help="name for this run (model), used in the result file name")
 ap.add_argument("--trip", help="reuse this trip instead of creating one (must have the sample documents)")
+ap.add_argument("--all", action="store_true", help="also run the cases marked \"extra\" (redundant with a core case; slower)")
 ap.add_argument("--out")
 ap.add_argument("--force", action="store_true", help="allow port 8000 (your own data)")
 ap.add_argument("--yes", action="store_true", help="allow a real cloud LLM (uses API quota)")
@@ -50,6 +51,10 @@ print(f"target {a.url}: llm_provider={health['llm_provider']} live_mode={health[
 cases = json.loads((ROOT / "eval" / "questions.json").read_text())["cases"]
 only = [x.strip().lower() for x in (a.only or "").split(",") if x.strip()]
 cases = [k for k in cases if not only or any(x in k["id"].lower() or x in k["category"].lower() for x in only)]
+if not a.all and not only:
+    skipped = sum(1 for k in cases if k.get("extra"))
+    cases = [k for k in cases if not k.get("extra")]
+    print(f"core set: {len(cases)} cases ({skipped} redundant ones skipped: --all runs them)")
 
 if a.trip:
     trip = a.trip
