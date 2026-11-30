@@ -115,7 +115,8 @@ def score(k: dict, r: dict, new_items: list[dict]) -> list[str]:
     w = k.get("write")
     agent_new = [i for i in new_items if i.get("source") == "agent"]
     if w:
-        ok = any(w["title"].lower() in (i["title"] or "").lower() and w["start"] in (i["start_at"] or "") for i in agent_new)
+        ok = any(any(alt.strip().lower() in (i["title"] or "").lower() for alt in w["title"].split("|"))
+                 and w["start"] in (i["start_at"] or "") for i in agent_new)
         if not ok:
             why.append(f"expected new item '{w['title']}' at '{w['start']}', got {[(i['title'], i['start_at']) for i in new_items] or 'no change'}")
     elif new_items:

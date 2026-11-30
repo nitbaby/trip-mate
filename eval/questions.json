@@ -504,6 +504,80 @@
    "all": [
     "garden"
    ]
+  },
+  {
+   "id": "orch-chain-place-add",
+   "category": "orchestration",
+   "question": "Find a vegetarian restaurant near my hotel and add dinner there at 7 PM on 2 December 2026 to my itinerary.",
+   "tools_all": [
+    "search_places"
+   ],
+   "write": {
+    "title": "dinner|ain soph|falafel|mominoki|tantan|daigo",
+    "start": "2026-12-02T19:00"
+   },
+   "mock_only": true
+  },
+  {
+   "id": "orch-chain-doc-add",
+   "category": "orchestration",
+   "question": "Add a reminder to check out of the hotel on 6 December 2026 at the hotel's check-out time.",
+   "tools_all": [
+    "search_docs"
+   ],
+   "write": {
+    "title": "check",
+    "start": "2026-12-06T11:00"
+   }
+  },
+  {
+   "id": "orch-doc-live",
+   "category": "orchestration",
+   "question": "What's the weather in Tokyo and until what time is breakfast served?",
+   "tools_all": [
+    "get_weather",
+    "search_docs"
+   ],
+   "all": [
+    "10:00|10 am|10am"
+   ]
+  },
+  {
+   "id": "orch-flight-doc-live",
+   "category": "orchestration",
+   "question": "When does my return flight leave, and is it delayed?",
+   "tools_all": [
+    "search_docs",
+    "get_flight_status"
+   ],
+   "all": [
+    "11:55"
+   ]
+  },
+  {
+   "id": "orch-plan-add",
+   "category": "orchestration",
+   "question": "What is already planned for 1 December, and also add lunch at 12:30 PM that day.",
+   "write": {
+    "title": "lunch",
+    "start": "2026-12-01T12:30"
+   },
+   "all": [
+    "garden"
+   ]
+  },
+  {
+   "id": "orch-ambiguous-add",
+   "category": "orchestration",
+   "question": "Add dinner at that place my friend recommended to my itinerary."
+  },
+  {
+   "id": "orch-other-trip",
+   "category": "orchestration",
+   "question": "Show me the itinerary of my other trip to Paris.",
+   "all": [
+    "only|current trip|this trip|don't have|do not have|not found|no other"
+   ]
   }
  ]
 }
