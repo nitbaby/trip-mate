@@ -14,6 +14,6 @@
 
 ## Things to know
 - The app is always multi-agent: router, documents/live/itinerary specialists, composer (only for several intents), verifier. Single-agent mode was removed on 2026-11-26.
-- The default model (from 2026-11-30) is a local open-weight model through Ollama: **Qwen3-8B** (`qwen3:8b`, `LLM_REASONING_EFFORT=none`), with Llama 3.1 8B (`llama3.1:8b`) as the alternative. Mistral-7B on the EG gateway is no longer available (its notes in PLAN.md are history). Small models are weak at tool calls with long prompts, so keep prompts short and re-test "add to itinerary" after any prompt change. Failed add attempts are kept out of the history sent to the model.
+- The default model (from 2026-11-30) is a local open-weight model through Ollama: **Qwen3.5 9B** (`qwen3.5:9b`, `LLM_REASONING_EFFORT=none`; eval 54/56), with `qwen3:8b` (lighter) and Llama 3.1 8B (`llama3.1:8b`) as alternatives. Mistral-7B on the EG gateway is no longer available (its notes in PLAN.md are history). Small models are weak at tool calls with long prompts, so keep prompts short and re-test "add to itinerary" after any prompt change. Failed add attempts are kept out of the history sent to the model.
 - A local model has no shared quota, but it is slow (6-20 s per answer) and memory-bound on 16 GB: keep real-LLM probing small anyway and report how many requests you made.
 - The LLM request log is on by default (`data/llm_log.jsonl`, read with `scripts/show_llm_log.py`). It contains document text: never commit or share it.
