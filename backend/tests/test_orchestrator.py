@@ -7,11 +7,7 @@ from tests.test_multi import chat, trip  # noqa: F401  (trip is a fixture)
 
 
 @pytest.fixture(autouse=True)
-def orchestrator_on(client, monkeypatch):
-    from app import config
-
-    monkeypatch.setenv("ORCHESTRATOR", "true")
-    config.get_settings.cache_clear()
+def scripted_turns(monkeypatch):
     monkeypatch.setattr("app.agent.loop._prefetch", lambda agent, msg: None)  # every turn here is scripted
 
 
@@ -237,3 +233,10 @@ def test_a_lookup_the_rules_require_is_run_before_the_orchestrator_answers(clien
                 docs=[{"tools": [("search_docs", {"query": "return flight"})]}, {"text": "Departs 11:55 [1]."}], live=[{"text": "JL 43 is on time."}])
     ev = chat(client, trip, "When does my return flight leave, and is it delayed?", llm)
     assert starts(ev) == ["orchestrator", "docs", "orchestrator", "live", "orchestrator"] and text(ev) == "11:55 and on time."
+
+
+def test_when_nothing_answers_the_traveler_never_sees_a_placeholder(client, trip):
+    llm = Roles(orch=[{"tools": [call("ask_documents", "check-out time"), call("ask_live", "weather in Tokyo")]}, {"text": ""}],
+                docs=[{"text": ""}], live=[{"text": ""}])
+    ev = chat(client, trip, "When do I have to be out of my lodgings?", llm)
+    assert "(no answer)" not in text(ev) and "returned no answer" in text(ev)

@@ -51,7 +51,7 @@ Check with `.venv/bin/python scripts/llm_check.py` (should print `OK`); the Sett
 
 Known weak spots (one 8-question check on 2026-11-30, not an evaluation): document questions, refusals and "add to my itinerary" requests worked, but flight-status questions did not call the flight tool, and a check-out question missed the standard time because that line was not among the retrieved passages (a retrieval issue, not specific to this model).
 
-Expect roughly 6-20 s per answer with Qwen3-8B. The app always runs in multi-agent mode (router, specialists, verifier), which is what makes small models reliable: they are not left to skip the document search.
+Expect roughly 6-20 s per answer with Qwen3-8B. The app always runs in multi-agent mode (orchestrator, specialists, verifier), which is what makes small models reliable: they are not left to skip the document search.
 
 ## Quality checks
 ```

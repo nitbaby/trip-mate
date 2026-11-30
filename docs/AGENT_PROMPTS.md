@@ -2,35 +2,25 @@
 
 Where the LLM is used and the exact prompts it gets. All prompts live in one file, `backend/app/agent/prompt.py` (specialists, composer, router, verifier judge), with a `PROMPT_VERSION` string that is bumped on every prompt change and written on every `llm_log.jsonl` entry (`prompt_version`). `router.py` and `verify.py` re-export `ROUTER_PROMPT` and `JUDGE_PROMPT` from there. **Where this document and the code disagree, the code wins**; fix the document.
 
-TripMate always runs in multi-agent mode (router -> specialists -> composer -> verifier). See `docs/ARCHITECTURE.md` section 2 for the flow.
+TripMate always runs in multi-agent mode (rules or orchestrator -> specialists -> verifier). See `docs/ARCHITECTURE.md` section 2 for the flow.
 
 ## 1. Where the LLM is used
 
 | Block | LLM? | Prompt | LLM calls per question |
 |---|---|---|---|
-| Router | Yes (default `ROUTER_MODE=llm`; with `rules` only when no rule matches; the demo provider never) | `ROUTER_PROMPT` in `prompt.py` | 1 short call, no tools |
+| Orchestrator | Yes, unless one rule settles the question (then none); the demo provider never | `ORCHESTRATOR_RULES` | 1 call per step (max 5), tools = the three specialists |
 | Documents agent | Yes | `ROLE_RULES["docs"]` | loop of up to 8 steps, tool `search_docs` |
 | Live information agent | Yes | `ROLE_RULES["live"]` | loop, tools `search_docs`, `get_flight_status`, `get_weather`, `search_places`, `convert_currency` |
 | Itinerary agent | Yes | `ROLE_RULES["itinerary"]` | loop, tools `read_itinerary`, `write_itinerary` |
-| Composer | Yes, only when the router picked several intents | `COMPOSER_RULES` | 1 call, no tools |
 | Verifier | Mostly deterministic (word and number overlap). The LLM judge is optional: `VERIFIER_LLM_RESCUE=true` | `JUDGE_PROMPT` in `prompt.py` | 0 or 1 call |
 
 No LLM is used by the guardrails, the MCP client, ingestion, chunking or embeddings.
 
 Steps that run **without** the model, before its first turn (they matter most for small models that skip lookups): a prefetched `search_docs` for document questions and live "my ..." questions, a prefetched `read_itinerary` for plan questions, and a forced `write_itinerary` first step for explicit "add/schedule ..." requests.
 
-## 2. Router
+## 2. Router (removed)
 
-Input to the model: the previous user question (if any) and the latest message. Reply must be JSON; it is filtered to the known intents `docs`, `live`, `itinerary`, so the model cannot invent an agent. If the call fails or returns nothing usable, the rule-based route is kept.
-
-```
-You route questions for a travel assistant. Decide which specialists are needed to answer the traveler's latest message.
-- "docs": the traveler's own documents and the travel guide: hotel, flights, bookings, rules, visas, customs, etiquette, tipping, local practices, transport and safety tips, emergency numbers.
-- "live": only current, changing information: weather, flight status, nearby places or food, currency conversion.
-- "itinerary": reading or changing the traveler's day-by-day plan.
-Questions about how things normally work or what is customary are "docs", not "live". Choose only what is needed. If unsure, answer docs.
-Reply with JSON only, for example {"intents": ["live"]}.
-```
+The one-call LLM router (`ROUTER_PROMPT`, `ROUTER_MODE`, `ROUTER_LLM_FALLBACK`) was replaced by the orchestrator (section 8) on 2026-11-30. The rule router stays: `route()` and `matched_any()` in `router.py` decide when no orchestrator call is needed, and back its fallbacks.
 
 ## 3. Specialist agents
 
@@ -78,17 +68,9 @@ Your job: read and change the traveler's itinerary.
 3. Say a change was made only if write_itinerary succeeded: then say what changed and that it can be undone, and warn if the result lists conflicts_with. If it failed, say so.
 ```
 
-## 4. Composer
+## 4. Composer (removed)
 
-Runs only when several intents matched. It receives the specialists' answers and the traveler's preference line.
-
-```
-You are the COMPOSER. Specialist agents have already researched the traveler's question. Merge their answers into one concise reply for a phone screen.
-1. Use only facts in the specialists' answers. Add nothing new.
-2. Keep every [n] citation marker exactly as written, attached to the same statement.
-3. Keep warnings (verify reminders, "could not find", conflicts, errors). If specialists disagree, say so.
-4. No preamble about agents; just answer.
-```
+Replaced by the orchestrator, which writes the final answer itself (section 8). The demo provider joins specialist answers in code.
 
 ## 5. Verifier judge (optional)
 
@@ -121,8 +103,8 @@ The file contains your documents' text, so keep it on this machine. Sensitive va
 
 
 
-## 8. Orchestrator (added 2026-11-30, `ORCHESTRATOR=true`, prompt version 2026-11-30.3)
-Replaces the router and the composer. One LLM loop (at most 4 steps) whose tools are the specialists: `ask_documents(request)`, `ask_live(request)`, `ask_itinerary(request)`. Each call runs the specialist of section 3 as a sub-agent (own prompt, own tool allowlist, prefetch, forced first write for an "add ..." request); its answer comes back as the tool result, so a later call can use an earlier answer ("find a place" -> "add it"). Independent calls in one step run in parallel. The orchestrator writes the final answer.
+## 8. Orchestrator (added 2026-11-30, `ORCHESTRATOR=true`, prompt version 2026-11-30.5)
+Replaced the router and the composer (both removed). One LLM loop (at most 4 steps) whose tools are the specialists: `ask_documents(request)`, `ask_live(request)`, `ask_itinerary(request)`. Each call runs the specialist of section 3 as a sub-agent (own prompt, own tool allowlist, prefetch, forced first write for an "add ..." request); its answer comes back as the tool result, so a later call can use an earlier answer ("find a place" -> "add it"). Independent calls in one step run in parallel. The orchestrator writes the final answer.
 Skipped when one rule clearly settles the question (`orchestrator.is_simple`): the specialist then answers directly with no extra call. The demo provider keeps the rule route. If the model calls no specialist on its first step, the specialists the rules pick run anyway. The last step offers no tools.
 ```
 You coordinate specialists for one traveler. You have no facts of your own: get them by calling a tool.

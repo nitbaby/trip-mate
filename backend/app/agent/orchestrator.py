@@ -139,7 +139,8 @@ async def run_orchestrator(turn, llm, history: list[dict], user_message: str) ->
             req = str((u["input"] or {}).get("request") or "").strip() or user_message
             if a:
                 out = (jobs[(a, req)].get("text") or "").strip() or "(no answer)"
-                findings.append(out)
+                if out != "(no answer)":  # never show the placeholder to the traveler
+                    findings.append(out)
                 results.append({"type": "tool_result", "tool_use_id": u["id"], "content": out})
             else:
                 results.append({"type": "tool_result", "tool_use_id": u["id"], "is_error": True,

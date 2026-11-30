@@ -1,8 +1,9 @@
 """Agent runtime: one chat turn -> stream of typed ChatEvents (spec 5.2).
 
-Two modes share the same agent runner and guardrails:
-  single: one agent with all tools (the original design)
-  multi:  router -> specialist agents (parallel if more than one) -> composer -> citation verifier
+One agent runner (`run_agent`) and one set of guardrails serve every flow:
+  a rule settles the question -> that specialist answers directly
+  otherwise -> the orchestrator (agent/orchestrator.py) calls specialists as tools and writes the answer
+  then, always: citation verifier. (The demo provider keeps a fixed rule route: it cannot plan.)
 """
 import asyncio
 import json
@@ -19,9 +20,9 @@ from ..services.itinerary import list_items
 from .guardrails import EXTERNAL_TOOLS, LABELS, summarize, verify_reason
 from .llm import LLMError
 from . import llm_log
-from .prompt import composer_prompt, role_prompt
+from .prompt import role_prompt
 from .ratelimit import quota_status
-from .router import ADD_REQUEST, AGENTS, ROUTER_PROMPT, matched_any, parse_intents, route, widen_fallback
+from .router import ADD_REQUEST, AGENTS, route
 from .verify import JUDGE_PROMPT, auto_cite, failed_claims, judge_input, numbers_present, parse_verdicts, verify_citations
 
 MAX_ITERATIONS = 8
@@ -323,35 +324,6 @@ def _prefetch(agent: str, message: str) -> tuple[str, dict] | None:
     return None
 
 
-async def _route(turn: Turn, llm, history: list[dict], user_message: str) -> AsyncIterator[dict]:
-    """Yields events, then finally {"type": "_intents", "intents": [...]} (internal, not sent to the client).
-    Rules first; the LLM is asked only when no rule matched (ROUTER_MODE=llm: asked every time). Any LLM failure keeps the rules' answer."""
-    intents = route(user_message)
-    s = get_settings()
-    always = s.router_mode == "llm"
-    if s.llm_provider == "demo" or not (always or (s.router_llm_fallback and not matched_any(user_message))):
-        yield {"type": "_intents", "intents": intents}
-        return
-    yield {"type": "agent_start", "agent": "router", "label": "Understanding the question"}
-    llm_log.set_context(agent="router")
-    turn.llm_calls += 1
-    prev = next((m["content"] for m in reversed(history) if m["role"] == "user" and isinstance(m["content"], str)), None)
-    ask = f"Previous question: {prev}\n\nLatest message: {user_message}" if prev else f"Latest message: {user_message}"
-    text = ""
-    try:
-        async for kind, payload in llm.turn(ROUTER_PROMPT, [], [{"role": "user", "content": ask}]):
-            if kind == "wait":
-                yield {"type": "waiting", **payload, "agent": "router"}
-            elif kind == "text":
-                text += payload
-        if not always or re.search(r"\{.*\}", text, re.DOTALL):  # in llm mode an unusable reply keeps the rules' route
-            intents = widen_fallback(parse_intents(text))
-    except LLMError:
-        pass  # the specialist call will report a real provider problem itself; routing just keeps the default
-    yield {"type": "agent_end", "agent": "router"}
-    yield {"type": "_intents", "intents": intents}
-
-
 async def _rescue(turn: Turn, llm, full_text: str, failed: list[str]) -> AsyncIterator[dict]:
     """Rescue-only LLM check of citations the heuristic rejected. Yields events, then {"type": "_rescued", "markers": [...]}.
     It can only restore a citation; if the call fails or the reply is unusable, the heuristic's verdict stands."""
@@ -385,25 +357,21 @@ async def _run_direct(turn: Turn, llm, a: str, msgs: list[dict], user_message: s
 
 
 async def _answer_multi(turn: Turn, llm, history: list[dict], user_message: str) -> AsyncIterator[dict]:
-    if get_settings().orchestrator and get_settings().llm_provider != "demo":  # the demo model can't plan: it keeps the rule route
+    """Orchestrator (agent/orchestrator.py) for every provider except the demo stand-in, which cannot plan: it keeps a fixed rule route."""
+    msgs = [*history, {"role": "user", "content": user_message}]
+    if get_settings().llm_provider != "demo":
         from .orchestrator import is_simple, run_orchestrator
 
         one = is_simple(user_message)
-        if one:
-            async for ev in _run_direct(turn, llm, one[0], [*history, {"role": "user", "content": user_message}], user_message):
+        if one:  # one rule settles it: the specialist answers directly, no orchestrator call
+            async for ev in _run_direct(turn, llm, one[0], msgs, user_message):
                 yield ev
         else:
             async for ev in run_orchestrator(turn, llm, history, user_message):
                 yield ev
         return
-    intents: list[str] = ["docs"]
-    async for ev in _route(turn, llm, history, user_message):
-        if ev["type"] == "_intents":
-            intents = ev["intents"]
-        else:
-            yield ev
-    msgs = [*history, {"role": "user", "content": user_message}]
-    if len(intents) == 1:  # the specialist answers the user directly: no extra composer call
+    intents = route(user_message)
+    if len(intents) == 1:
         async for ev in _run_direct(turn, llm, intents[0], msgs, user_message):
             yield ev
         return
@@ -413,23 +381,10 @@ async def _answer_multi(turn: Turn, llm, history: list[dict], user_message: str)
                       prefetch=_prefetch(a, user_message), force_first_tool=_force(a, user_message)) for a in intents]
     async for ev in _merge(gens):
         yield ev
-    findings = "\n\n".join(f"[{AGENTS[a]['label']}]\n{outs[a].get('text', '').strip() or '(no answer)'}" for a in intents)
-    yield {"type": "agent_start", "agent": "composer", "label": "Composing the answer"}
-    llm_log.set_context(agent="composer")
-    turn.llm_calls += 1
-    final = None
-    async for kind, payload in llm.turn(composer_prompt(turn.trip, turn.prefs), [],
-                                        [{"role": "user", "content": f"Question: {user_message}\n\nSpecialist answers:\n\n{findings}"}]):
-        if kind == "wait":
-            yield {"type": "waiting", **payload, "agent": "composer"}
-        elif kind == "text":
-            turn.streamed += payload
-            yield {"type": "token", "text": payload}
-        else:
-            final = payload
-    if final is None:
-        raise RuntimeError("LLM returned no final message")
-    yield {"type": "agent_end", "agent": "composer"}
+    text = "\n\n".join(outs[a].get("text", "").strip() or "(no answer)" for a in intents)  # no model: the answers are joined as they are
+    for w in re.findall(r"\S+\s*", text):
+        turn.streamed += w
+        yield {"type": "token", "text": w}
 
 
 async def run_turn(*, trip: dict, conversation_id: str, user_message: str, llm, hub, prefs: dict | None = None) -> AsyncIterator[dict]:

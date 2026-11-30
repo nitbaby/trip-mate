@@ -2,10 +2,7 @@
 
 Order of the result is stable: docs, live, itinerary. Unmatched questions go to the docs agent, because
 the safest default is "look in the traveler's documents and admit if it isn't there"."""
-import json
 import re
-
-from .prompt import ROUTER_PROMPT  # noqa: F401 - prompts live in prompt.py; re-exported here
 
 AGENTS = {
     "docs": {"label": "Documents agent", "tools": {"search_docs"}},
@@ -51,28 +48,7 @@ NEAR_HINT = re.compile(r"\b(?:close to|close by|next to|around|walking distance|
 
 def matched_any(message: str) -> bool:
     """True when a rule settles the route. A total miss, or only a weak docs word next to a proximity phrase
-    ("coffee shops close to my hotel"), is the only case the optional LLM fallback is asked about."""
+    ("coffee shops close to my hotel"), is when the orchestrator (not a single specialist) handles the question."""
     if any(p.search(message) for p in (LIVE, ITIN, ADD_REQUEST, DOCS_STRONG)):
         return True
     return bool(DOCS_WEAK.search(message)) and not NEAR_HINT.search(message)
-
-
-
-
-def widen_fallback(intents: list[str]) -> list[str]:
-    """A live-only answer from the LLM fallback also gets the documents agent: a mis-route to live (e.g. a tipping question)
-    would otherwise never look in the documents. Used only for fallback routes, never for rule matches."""
-    return ["docs", "live"] if intents == ["live"] else intents
-
-
-def parse_intents(text: str) -> list[str]:
-    """Model reply -> intents in the stable order docs, live, itinerary. Anything unusable -> ["docs"] (the rules' own default)."""
-    m = re.search(r"\{.*\}", text or "", re.DOTALL)
-    try:
-        data = json.loads(m.group(0)) if m else {}
-        wanted = data.get("intents") if isinstance(data, dict) else None
-    except ValueError:
-        wanted = None
-    if not isinstance(wanted, list):
-        return ["docs"]
-    return [a for a in AGENTS if a in wanted] or ["docs"]  # allowlist: the model can't invent an agent

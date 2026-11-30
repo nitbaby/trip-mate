@@ -80,7 +80,7 @@ def test_flow3_medication_verify_badge(client, trip):
 def test_not_found_gives_none_confidence_and_no_citation(client, trip):
     llm = ScriptedLLM([{"tools": [("search_docs", {"query": "bake sourdough bread recipe"})]},
                        {"text": "I couldn't find that in your documents. Please check an official source."}])
-    ev = chat(client, trip, "How do I bake bread?", llm)
+    ev = chat(client, trip, "What is the policy on baking bread?", llm)
     assert next(e for e in ev if e["type"] == "confidence")["level"] == "none"
     assert "citation" not in types(ev)
 
@@ -130,7 +130,7 @@ def test_flow5_itinerary_write_and_undo(client, trip):
 def test_model_cannot_override_trip_id(client, trip):
     llm = ScriptedLLM([{"tools": [("search_docs", {"query": Q_HOTEL, "trip_id": "someone-elses-trip"})]},
                        {"text": "ok"}])
-    ev = chat(client, trip, "x", llm)
+    ev = chat(client, trip, "What time is check-out?", llm)
     assert "passage(s)" in next(e for e in ev if e["type"] == "tool_result")["summary"]
     assert not next(e for e in ev if e["type"] == "tool_result")["summary"].startswith("0 passage")
 
@@ -158,10 +158,10 @@ def test_external_budget_per_session(client, trip, monkeypatch):
 
 def test_conversation_history_and_persistence(client, trip):
     first = ScriptedLLM([{"text": "Hello!"}])
-    chat(client, trip, "hi", first, cid="c1")
+    chat(client, trip, "What time is check-out?", first, cid="c1")
     second = ScriptedLLM([{"text": "Again"}])
-    chat(client, trip, "and again", second, cid="c1")
-    assert [m["content"] for m in second.calls[0]["messages"]] == ["hi", "Hello!", "and again"]
+    chat(client, trip, "What time is check-in?", second, cid="c1")
+    assert [m["content"] for m in second.calls[0]["messages"]] == ["What time is check-out?", "Hello!", "What time is check-in?"]
     msgs = client.get(f"/api/trips/{trip}/conversations/c1/messages").json()
     assert [m["role"] for m in msgs] == ["user", "assistant", "user", "assistant"]
     assert client.get("/api/trips/other/conversations/c1/messages").json() == []
@@ -170,14 +170,14 @@ def test_conversation_history_and_persistence(client, trip):
 def test_conversation_cannot_cross_trips(client, trip):
     other = client.post("/api/trips", json={"name": "B", "destinations": ["X"], "start_date": "2026-01-01",
                                             "end_date": "2026-01-02"}).json()["id"]
-    chat(client, trip, "hi", ScriptedLLM([{"text": "Hello"}]), cid="shared")
-    ev = chat(client, other, "hi", ScriptedLLM([{"text": "Hello"}]), cid="shared")
+    chat(client, trip, "What time is check-out?", ScriptedLLM([{"text": "Hello"}]), cid="shared")
+    ev = chat(client, other, "What time is check-out?", ScriptedLLM([{"text": "Hello"}]), cid="shared")
     assert ev[0]["type"] == "error" and not ev[0]["retryable"]
 
 
 def test_retryable_error_keeps_partial_text(client, trip):
     err = anthropic.APIConnectionError(request=httpx.Request("POST", "http://x"))
-    ev = chat(client, trip, "hi", ScriptedLLM([{"text": "Partial answer here", "raise": err}]), cid="e1")
+    ev = chat(client, trip, "What time is check-out?", ScriptedLLM([{"text": "Partial answer here", "raise": err}]), cid="e1")
     assert types(ev)[-1] == "error" and ev[-1]["retryable"] is True
     assert "done" not in types(ev)
     saved = client.get(f"/api/trips/{trip}/conversations/e1/messages").json()

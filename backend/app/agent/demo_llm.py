@@ -38,14 +38,6 @@ def _time(q: str) -> str:
 
 class DemoLLM:
     async def turn(self, system: str, tools: list[dict], messages: list[dict], force_tool: str | None = None) -> AsyncIterator[tuple[str, object]]:
-        if "You are the COMPOSER" in system:  # merge specialist answers verbatim (keeps [n] markers)
-            body = messages[-1]["content"].split("Specialist answers:\n\n", 1)[-1]
-            sections = re.split(r"\n\n(?=\[[A-Z][^\]\n]*\]\n)", body)  # "[Documents agent]\n<answer>" blocks
-            text = "\n\n".join(re.sub(r"^\[[^\]\n]*\]\n", "", sec).strip() for sec in sections)
-            for w in re.findall(r"\S+\s*", text):
-                yield "text", w
-            yield "final", {"content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}
-            return
         if "set up a new trip" in system:  # the Trips home chat: propose a trip from "... to <City> from YYYY-MM-DD to YYYY-MM-DD"
             async for x in self._new_trip(messages):
                 yield x
