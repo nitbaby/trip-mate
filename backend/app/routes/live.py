@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from ..agent.llm import build_llm
+from ..agent.llm import build_llm, model_info
 from ..agent.ratelimit import quota_status, resolve_limits
 from ..config import get_settings
 from ..db import connect
@@ -27,7 +27,9 @@ def status(trip_id: str):
     mode = s.live_mode
     srcs = {"flight": "mock (no real provider configured)", "weather": "Open-Meteo", "places": "OpenStreetMap Nominatim",
             "fx": "Frankfurter"}
-    return {"live_mode": mode, "llm_provider": s.llm_provider, "llm_configured": build_llm(s) is not None,
+    model, local = model_info(s)
+    return {"live_mode": mode, "llm_provider": s.llm_provider, "llm_model": model, "llm_local": local,
+            "llm_configured": build_llm(s) is not None,
             "llm_limits": _llm_limits(s),
             "integrations": [{"name": k, "provider": srcs[k] if (s.live_flights if k == "flight" else mode) == "real" else "mock",
                               "mode": s.live_flights if k == "flight" else mode,

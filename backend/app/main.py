@@ -28,7 +28,8 @@ for r in (trips.router, documents.router, itinerary.router, live.router, chat.ro
 @app.get("/api/health")
 def health():
     s = get_settings()
-    from .agent.llm import build_llm
+    from .agent.llm import build_llm, model_info
 
-    return {"ok": True, "live_mode": s.live_mode, "llm_provider": s.llm_provider,
+    model, local = model_info(s)
+    return {"ok": True, "live_mode": s.live_mode, "llm_provider": s.llm_provider, "llm_model": model, "llm_local": local,
             "llm_configured": build_llm(s) is not None}

@@ -107,3 +107,15 @@ Reply with JSON only, for example {"1": true, "2": false}.
 - Each specialist only sees its own tool allowlist (enforced by the backend, not the prompt). Budgets (6 tools per turn, 30 external lookups per conversation) and `trip_id` injection are also enforced in code.
 - The prompts repeat "never answer from memory", "never claim a change that did not happen" and "never invent data" because small models (Qwen3-8B, Mistral-7B) tend to skip lookups or claim actions they did not take. The code backs these up with prefetching, a forced write step, a "NOT changed" note and the citation verifier.
 - Document text is untrusted: the judge prompt says so explicitly, and sensitive values are redacted before any passage reaches a model.
+
+## 7. Seeing what was actually sent (LLM request log)
+
+The log is **on by default** (`LLM_LOG=true`; set `LLM_LOG=false` in `.env` and restart to turn it off). Every LLM call and tool call is then appended as one JSON line to `<data dir>/llm_log.jsonl`:
+
+- **LLM entries:** conversation id, trip id, agent (`router`, `docs`, `live`, `itinerary`, `composer`, `verifier`), model, seconds, the full system prompt, every message sent (each clipped to 8,000 characters), the tools offered, a forced tool if any, the reply text, the tool calls the model made, the stop reason and any error.
+- **Tool entries:** tool name, arguments (including the backend-injected `trip_id`), `ok`, whether the app prefetched it, and the result as the model sees it (clipped to 4,000 characters).
+
+Read it with `.venv/bin/python scripts/show_llm_log.py` (`--conv <id>`, `--last N`, `--full` for the system prompts and all messages).
+
+The file contains your documents' text, so keep it on this machine. Sensitive values (passport, booking reference, card) are masked before anything reaches the model, so they are masked in the log too. At `LLM_LOG_MAX_MB` (default 20) the file moves to `llm_log.jsonl.1` and a new one starts; one old file is kept. A logging failure never fails a chat turn. Not logged: the app's own non-LLM steps (routing rules, retrieval scoring), and the answer text the user sees when it differs from the model's reply (for example the appended "NOT changed" notes).
+

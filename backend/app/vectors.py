@@ -31,9 +31,27 @@ def delete_document(document_id: str) -> None:
     _col().delete(where={"document_id": document_id})
 
 
+def _reopen() -> None:
+    """Forget this process's Chroma client. The tool server is a long-lived process that only reads, while the backend
+    (another process) adds chunks when a document is uploaded. Chroma does not see another process's new vectors in an
+    index it already loaded: a query for the new document then fails with 'Error finding id'. Chroma also caches clients
+    per path inside a process, so that cache has to be cleared as well, not only our own handle."""
+    global _client
+    _client = None
+    try:
+        chromadb.api.client.SharedSystemClient.clear_system_cache()
+    except Exception:  # noqa: BLE001 - older/newer chromadb without this helper: a plain new client is the best we can do
+        pass
+
+
 def query(trip_id: str, text: str, k: int = 5, doc_type: str | None = None) -> list[dict]:
     where = {"trip_id": trip_id} if not doc_type else {"$and": [{"trip_id": trip_id}, {"doc_type": doc_type}]}
-    res = _col().query(query_embeddings=embed([text]), n_results=k, where=where)
+    vec = embed([text])
+    try:
+        res = _col().query(query_embeddings=vec, n_results=k, where=where)
+    except chromadb.errors.InternalError:  # stale index (see _reopen): reopen once and retry
+        _reopen()
+        res = _col().query(query_embeddings=vec, n_results=k, where=where)
     out = []
     for i, cid in enumerate(res["ids"][0]):
         out.append({"chunk_id": cid, "text": res["documents"][0][i],

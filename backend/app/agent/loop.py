@@ -18,6 +18,7 @@ from ..db import connect, new_id, now_iso
 from ..services.itinerary import list_items
 from .guardrails import EXTERNAL_TOOLS, LABELS, summarize, verify_reason
 from .llm import LLMError
+from . import llm_log
 from .prompt import composer_prompt, role_prompt
 from .ratelimit import quota_status
 from .router import ADD_REQUEST, AGENTS, ROUTER_PROMPT, matched_any, parse_intents, route, widen_fallback
@@ -139,6 +140,7 @@ async def run_agent(turn: Turn, llm, *, agent: str | None, system: str, allowed:
     """Run one agent to completion. Yields events; the agent's answer is left in out["text"]."""
     s = get_settings()
     tag = {"agent": agent} if agent else {}
+    llm_log.set_context(agent=agent or "agent")
     if agent:
         yield {"type": "agent_start", "agent": agent, "label": AGENTS[agent]["label"]}
     tools = [t for t in turn.tools if allowed is None or t["name"] in allowed]
@@ -216,6 +218,7 @@ async def run_agent(turn: Turn, llm, *, agent: str | None, system: str, allowed:
                 turn.failed_write = ""
                 turn.wrote_itinerary = True
                 yield {"type": "itinerary_updated", "itemId": res["item_id"], "action": res["action"], "undoId": res["undo_id"]}
+            llm_log.log_tool(name, args, res, ok, prefetched=bool(tu.get("synthetic")))  # as the model sees it (ids stripped, refs added)
             yield {"type": "tool_result", "toolCallId": tu["id"], "ok": ok, "summary": summarize(name, args, res), **tag}
             results.append({"type": "tool_result", "tool_use_id": tu["id"], "content": json.dumps(res),
                             **({"is_error": True} if not ok else {})})
@@ -315,6 +318,7 @@ async def _route(turn: Turn, llm, history: list[dict], user_message: str) -> Asy
         yield {"type": "_intents", "intents": intents}
         return
     yield {"type": "agent_start", "agent": "router", "label": "Understanding the question"}
+    llm_log.set_context(agent="router")
     turn.llm_calls += 1
     prev = next((m["content"] for m in reversed(history) if m["role"] == "user" and isinstance(m["content"], str)), None)
     ask = f"Previous question: {prev}\n\nLatest message: {user_message}" if prev else f"Latest message: {user_message}"
@@ -341,6 +345,7 @@ async def _rescue(turn: Turn, llm, full_text: str, failed: list[str]) -> AsyncIt
         yield {"type": "_rescued", "markers": []}
         return
     yield {"type": "agent_start", "agent": "verifier", "label": "Double-checking sources"}
+    llm_log.set_context(agent="verifier")
     turn.llm_calls += 1
     text = ""
     try:
@@ -379,6 +384,7 @@ async def _answer_multi(turn: Turn, llm, history: list[dict], user_message: str)
         yield ev
     findings = "\n\n".join(f"[{AGENTS[a]['label']}]\n{outs[a].get('text', '').strip() or '(no answer)'}" for a in intents)
     yield {"type": "agent_start", "agent": "composer", "label": "Composing the answer"}
+    llm_log.set_context(agent="composer")
     turn.llm_calls += 1
     final = None
     async for kind, payload in llm.turn(composer_prompt(turn.trip, turn.prefs), [],
@@ -397,6 +403,9 @@ async def _answer_multi(turn: Turn, llm, history: list[dict], user_message: str)
 
 async def run_turn(*, trip: dict, conversation_id: str, user_message: str, llm, hub, prefs: dict | None = None) -> AsyncIterator[dict]:
     s = get_settings()
+    if s.llm_log:
+        llm = llm_log.LoggedLLM(llm)
+        llm_log.set_context(conversation_id=conversation_id, trip_id=trip["id"], agent=None)
     conn = connect()
     saved_assistant = False
     turn = None

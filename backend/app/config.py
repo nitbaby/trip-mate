@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=REPO_ROOT / ".env", extra="ignore")
 
     # LLM provider: gemini (default) | openai (any OpenAI-compatible API, e.g. Groq) | anthropic
+    llm_log: bool = True           # LLM_LOG=false turns it off. On: write every LLM request and tool call to <data dir>/llm_log.jsonl (see agent/llm_log.py)
+    llm_log_max_mb: int = 20
     llm_provider: str = "gemini"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
