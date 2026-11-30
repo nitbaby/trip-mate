@@ -31,19 +31,22 @@ LLM_API_KEY=local
 ```
 **Other model:** Llama 3.1 8B Instruct is also supported (`make local-model LOCAL_MODEL=llama31`, `make local-llm LOCAL_MODEL=llama31 PORT=8081`, then `LLM_MODEL=llama3.1-8b` and port 8081 in `.env`). It is faster (9-16 s) but clearly weaker in our six-question test (about 3 of 6 good vs 5 of 6 for Qwen3-8B), so Qwen3-8B is the recommended default.
 
-### Option: Ollama (Llama 3.1 8B)
-If you already use [Ollama](https://ollama.com), the app works with it through its OpenAI-compatible API; no code changes and no `make local-*` targets needed. Tested with `llama3.1:8b` (about 5 GB; close memory-heavy apps first on a 16 GB machine).
+### Default: Ollama (Qwen3-8B; Llama 3.1 8B as the alternative)
+The recommended way to run TripMate is a local model through [Ollama](https://ollama.com) and its OpenAI-compatible API; no `make local-*` targets needed. `.env.example` already holds these values. Qwen3-8B is about 5 GB (close memory-heavy apps first on a 16 GB machine).
 ```
-ollama pull llama3.1:8b                         # once (skip if `ollama list` already shows it; the registry can be blocked on some networks)
+ollama pull qwen3:8b                            # once (skip if `ollama list` already shows it)
 OLLAMA_CONTEXT_LENGTH=8192 ollama serve         # leave it running; skip `serve` if the Ollama desktop app is running (then its default context applies)
 ```
 Then set these in `.env` and restart the backend (remove or empty `LLM_EXTRA_HEADERS` if you set it for a gateway):
 ```
 LLM_PROVIDER=openai
 LLM_BASE_URL=http://localhost:11434/v1
-LLM_MODEL=llama3.1:8b
+LLM_MODEL=qwen3:8b
 LLM_API_KEY=ollama
+LLM_REASONING_EFFORT=none     # Qwen3 thinking off (faster). Leave empty for Llama
+LLM_TIMEOUT_SECONDS=180
 ```
+For Llama 3.1 8B use `ollama pull llama3.1:8b`, `LLM_MODEL=llama3.1:8b` and an empty `LLM_REASONING_EFFORT` (the earlier 8-question check below was on Llama).
 Check with `.venv/bin/python scripts/llm_check.py` (should print `OK`); the Settings page then shows the model name and "runs on this computer". The longer context matters: the prompts plus retrieved passages can exceed Ollama's small default window, and the start of the conversation would be cut silently. The first answer is slower while Ollama loads the model (about 10 s), then 3-25 s per answer.
 
 Known weak spots (one 8-question check on 2026-11-30, not an evaluation): document questions, refusals and "add to my itinerary" requests worked, but flight-status questions did not call the flight tool, and a check-out question missed the standard time because that line was not among the retrieved passages (a retrieval issue, not specific to this model).

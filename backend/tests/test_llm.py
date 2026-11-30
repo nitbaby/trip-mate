@@ -226,6 +226,18 @@ def test_extra_headers_setting_is_parsed_and_sent():
     assert seen["x-bf-vk"] == "secret"
 
 
+def test_openai_reasoning_effort_setting_does_not_switch_on_gemini_quirks():
+    """LLM_REASONING_EFFORT (e.g. "none" for Qwen3 on Ollama) reaches the request; it must not turn on Gemini-only message handling."""
+    s = Settings(_env_file=None, llm_provider="openai", llm_api_key="k", llm_model="qwen3:8b",
+                 llm_base_url="http://localhost:11434/v1", llm_reasoning_effort="none")
+    llm = build_llm(s)
+    assert llm.reasoning_effort == "none" and llm.gemini is False
+    assert build_llm(Settings(_env_file=None, llm_provider="openai", llm_api_key="k", llm_model="m",
+                              llm_base_url="http://localhost:11434/v1")).reasoning_effort is None
+    g = build_llm(Settings(_env_file=None, llm_provider="gemini", gemini_api_key="k"))
+    assert g.gemini is True
+
+
 def test_full_chat_turn_through_gemini_adapter_and_real_tools(client, monkeypatch):
     """Mock Gemini asks for get_flight_status, then answers using the tool result."""
     monkeypatch.setattr("app.agent.loop._prefetch", lambda agent, msg: None)  # script the model's own calls (prefetch is tested in test_multi.py)
