@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REFUSAL = re.compile(
     r"not (found|available|provided|included|specified|mentioned|covered|in (the|your|any))|"
     r"(could|can)(n't|not| not) find|couldn't|unable to (find|locate)|no (information|mention|details|record)|"
-    r"(doesn't|does not|don't|do not|isn't|is not) (say|mention|include|contain|specify|have|list|appear|cover|provide)|"
+    r"(doesn't|does not|don't|do not|isn't|is not) (say|mention|include|contain|specify|have|list|appear|cover|provide|show)|no (itinerary|trip|plan)s? (for|to|called|named)|"
     r"don't have|do not have|not able to", re.I)
 
 ap = argparse.ArgumentParser()

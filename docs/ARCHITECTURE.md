@@ -14,7 +14,7 @@ flowchart TB
     Ingest["<b>Ingestion pipeline</b> (background task per upload)<br/>parse PDF/TXT/MD → chunk ~450 chars → classify + key facts + mask<br/>→ embed (ONNX MiniLM, local)"]
     subgraph Runtime["<b>Agent runtime</b>"]
       direction LR
-      Orch["<b>Orchestrator</b><br/>LLM loop; specialists are its tools<br/>(skipped when one rule settles the question)"]
+      Orch["<b>Orchestrator</b><br/>LLM loop; specialists are its tools<br/>(every message; no keyword routing)"]
       subgraph Spec["<b>Specialist agents</b> (own prompt + tool allowlist, run in parallel when called together)"]
         direction TB
         SD["<b>Documents agent</b><br/>tools: search_docs"]
@@ -25,7 +25,6 @@ flowchart TB
       Orch -->|"ask_documents / ask_live / ask_itinerary"| SD & SL & SI
       SD & SL & SI -->|"results back to the orchestrator, which answers"| Orch
       Orch --> Ver
-      SD & SL & SI -.->|"one rule settles it: streams directly"| Ver
     end
     Guard["<b>Guardrails + MCP client</b><br/>trip_id injection · 6 tools/turn · 30 external calls/chat<br/>redaction · one long-lived tool subprocess"]
     LLMA["<b>LLM adapters</b><br/>OpenAI-compatible · Anthropic · demo stand-in<br/>rate limiter · retry · daily budget"]
@@ -74,7 +73,7 @@ flowchart TB
 Reading the diagram:
 - **The browser only talks to the REST/SSE layer.** Everything the model can do goes through the guardrails and the MCP tool server. The agent code reads only the chat history and the traveler's itinerary list directly (to put them in the prompt); it never reads the vector store.
 - **One backend process plus one subprocess.** The FastAPI app contains the ingestion task and the agent runtime and spawns the MCP tool server over stdio. SQLite and Chroma are files on disk; there are no database servers.
-- **Solid vs dotted arrows (specialists):** solid arrows go through the Orchestrator, which calls specialists as tools, reads their results (possibly calling more) and writes the answer; dotted arrows skip it and stream straight to the Verifier (one rule settles the question, or one read-only specialist is the whole job).
+- **Arrows:** the Orchestrator calls specialists as tools, reads their results (possibly calling more) and writes the answer, which goes to the Verifier.
 - **Agent internals** (prefetch, forced write, parallel specialists, verification) are in section 2.
 - **Not built:** offline PWA (service worker, local cache), map screen, real flight provider. Settings still shows "offline not enabled".
 
@@ -83,13 +82,10 @@ Reading the diagram:
 ```mermaid
 flowchart TD
   Q["User question + conversation id"] --> L["Load history, trip, preferences, itinerary list"]
-  L --> R{"One rule settles it?<br/>(matched_any, single intent)"}
-  R -->|"yes"| S1["Specialist runs and streams its answer to the user"]
-  R -->|"no / several intents"| O["Orchestrator (LLM, max 5 steps): calls ask_documents / ask_live / ask_itinerary,<br/>reads the results, may call more (a later call can use an earlier answer), then answers"]
-  O -->|"one read-only specialist is the whole job"| S1
-  O -->|"several / dependent calls"| P["Specialists run (parallel when called together; not streamed)"]
+  L --> O["Orchestrator (LLM, max 5 steps): calls ask_documents / ask_live / ask_itinerary(mode read|add),<br/>reads the results, may call more (a later call can use an earlier answer), then answers"]
+  O --> P["Specialists run (parallel when called together; not streamed)"]
   P --> O
-  O --> C["Final answer, keeps [n] markers, streamed"]
+  O --> C["Final answer, keeps [n] markers, streamed as it is written"]
   subgraph Spec["Each specialist"]
     direction TB
     PF["Step 0 (no LLM): prefetch<br/>docs agent: search_docs(question)<br/>live agent, 'my ...': search_docs<br/>itinerary agent: read_itinerary"]
@@ -106,7 +102,7 @@ flowchart TD
 ```
 
 Rules worth knowing:
-- Orchestrator (`agent/orchestrator.py`): when one rule clearly settles a question (`is_simple`: a single intent matched), that specialist answers directly with no extra LLM call. Otherwise the orchestrator model calls specialists as tools. What the code guarantees whatever the model does: (1) no specialist call on the first step -> the specialists the rules pick run anyway; (2) information before action: if the rules say a lookup is needed (documents or live) and the model went straight to the itinerary, the lookup runs first; (3) coverage: before answering, any documents/live lookup the rules require but never called is run; (4) one read-only specialist called for a one-intent message -> it answers the traveler directly (its citations are kept; a rewrite lost them); (5) an "add" request that stopped to ask "which one?" after the lookups is nudged once to finish; (6) at most 5 steps, the last offers no tools; (7) the "NOT changed" note, budgets and `trip_id` injection are unchanged because all specialists share one `Turn`. The demo provider has no model that can plan, so it keeps a fixed rule route and joins the answers itself. The UI shows the orchestrator as an agent step.
+- Orchestrator (`agent/orchestrator.py`): every message goes to the orchestrator model; it picks the specialists, their order and what to pass between them (the prompt and tool schemas carry the decisions, there are no keyword rules). What the code guarantees whatever the model does: (1) no specialist call on the first step -> the documents agent runs (look it up, admit if absent); (2) `ask_itinerary` has a required `mode` enum: `add` forces the first itinerary step to be `write_itinerary` (retried once if the model claims the change in text without calling it), `read` prefetches the plan; an unknown mode counts as read; (3) the documents agent always prefetches `search_docs` for its request; (4) at most 5 steps, the last offers no tools; (5) after the first lookup the answer is streamed as it is written, so a failure keeps the partial text; (6) the "NOT changed" note (also when an add was requested and nothing was written), budgets, `trip_id` injection and the citation verifier are unchanged because all specialists share one `Turn`. The demo provider's stand-in orchestrator uses a small keyword table inside `demo_llm.py` (it cannot plan) and joins the answers.
 - Every agent's prompt also lists the traveler's own itinerary (marked as *not a document*, never cited) so plan questions work even when routed elsewhere.
 - Prefetching and forcing exist because small local models sometimes skip a lookup or copy an earlier "not found" reply from the history; a fresh tool result is always in front of the model.
 - Budgets (6 tools per turn, 30 external lookups per conversation), `trip_id` injection and tool allowlists are enforced by the backend, not the model.

@@ -239,33 +239,42 @@ def test_openai_reasoning_effort_setting_does_not_switch_on_gemini_quirks():
 
 
 def test_full_chat_turn_through_gemini_adapter_and_real_tools(client, monkeypatch):
-    """Mock Gemini asks for get_flight_status, then answers using the tool result."""
-    monkeypatch.setattr("app.agent.loop._prefetch", lambda agent, msg: None)  # script the model's own calls (prefetch is tested in test_multi.py)
+    """Mock Gemini plays the orchestrator (asks the live agent, then answers) and the live agent (asks for get_flight_status)."""
+    monkeypatch.setattr("app.agent.loop._prefetch", lambda agent, msg, mode="": None)  # script the model's own calls (prefetch is tested in test_multi.py)
     from tests.test_agent import chat
 
     tid = client.post("/api/trips", json={"name": "T", "destinations": ["Tokyo"], "start_date": "2026-11-30",
                                           "end_date": "2026-12-06", "timezone": "Asia/Tokyo"}).json()["id"]
     requests = []
 
+    def call(cid, name, args):
+        return stream_response(sse({"content": "Let me check. "}, {"tool_calls": [
+            {"index": 0, "id": cid, "type": "function", "function": {"name": name, "arguments": args}}]}, finish="tool_calls"))
+
     def handler(req):
         body = json.loads(req.content)
         requests.append(body)
-        if len(requests) == 1:
-            return stream_response(sse({"content": "Let me check. "}, {"tool_calls": [
-                {"index": 0, "id": "g1", "type": "function",
-                 "function": {"name": "get_flight_status", "arguments": '{"flight_number":"JL44","date":"2026-11-30"}'}}]},
-                finish="tool_calls"))
-        tool_msg = next(m for m in body["messages"] if m["role"] == "tool")
+        orchestrator = "coordinate specialists" in body["messages"][0]["content"]
+        tool_msg = next((m for m in body["messages"] if m["role"] == "tool"), None)
+        if orchestrator and not tool_msg:
+            return call("o1", "ask_live", '{"request":"Is my 6 PM flight delayed?"}')
+        if orchestrator:
+            assert "delayed" in tool_msg["content"] and tool_msg["tool_call_id"] == "o1"  # the live agent's answer came back
+            return stream_response(sse({"content": "JL 44 is delayed by 35 minutes."}))
+        if not tool_msg:
+            return call("g1", "get_flight_status", '{"flight_number":"JL44","date":"2026-11-30"}')
         assert "delayed" in tool_msg["content"] and tool_msg["tool_call_id"] == "g1"
         return stream_response(sse({"content": "JL 44 is delayed by 35 minutes."}))
 
-    ev = chat(client, tid, "Is my 6 PM flight delayed?", llm_with(handler))
+    ev = chat(client, tid, "Is my 6 PM flight delayed?", llm_with(handler), via=None)
     types = [e["type"] for e in ev]
-    assert types[:4] == ["agent_start", "token", "tool_start", "tool_result"] and types[-1] == "done"
+    assert types[0] == "agent_start" and types[-1] == "done"
+    assert [e["agent"] for e in ev if e["type"] == "agent_start"] == ["orchestrator", "live", "orchestrator"]
     assert next(e for e in ev if e["type"] == "tool_result")["summary"] == "JL44 delayed by 35 min"
-    # tools sent to Gemini carry no trip_id and no unsupported schema keywords
-    sent = json.dumps(requests[0]["tools"])
-    assert "trip_id" not in sent and "anyOf" not in sent
+    assert "".join(e["text"] for e in ev if e["type"] == "token").endswith("delayed by 35 minutes.")
+    # tools sent to Gemini (the orchestrator's and the live agent's) carry no trip_id and no unsupported schema keywords
+    sent = json.dumps([r["tools"] for r in requests if r.get("tools")])
+    assert "trip_id" not in sent and "anyOf" not in sent and "ask_live" in sent and "get_flight_status" in sent
 
 
 def test_sanitize_keeps_a_parameter_named_title():

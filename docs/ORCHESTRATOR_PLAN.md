@@ -72,3 +72,6 @@ LLM_MODEL=qwen3.5:9b LLM_API_KEY=ollama LLM_REASONING_EFFORT=none LLM_EXTRA_HEAD
 
 ## 7. Status (end of 2026-11-30)
 Phases 0, 0b, 1a, 1b, 1c, 2 and the router/composer removal are done; Phase 3 (docs, final full eval) mostly done: eval results in `docs/EVAL.md` (last section), `ARCHITECTURE.md`, `AGENT_PROMPTS.md`, `PLAN.md` updated. Deviations from section 2: (a) `trip_created` is not emitted: the UI button creates the trip through `POST /api/trips`, the chat only proposes; (b) trip-less chat keeps history in the client, no DB change; (c) a rule-settled single intent skips the orchestrator call, and a one-read-only-specialist call passes through; (d) 5 orchestrator steps, not 4 (one is the add nudge). Not done: a re-run of all 63 cases on the final code (the 38-case core set was re-run; `--all` runs the rest), e2e flows 6-7 on the final code, optional qwen3:8b / llama3.1:8b comparison.
+
+## 8. Update 2026-12-02
+All keyword rules and the guards that depended on them were removed (user decision). The result is in `docs/EVAL.md` (last section): 37/38 core, equal accuracy, about 40% slower. `router.py` is gone; `agents.py` holds the specialist table; `ask_itinerary` has a `mode` enum; the demo provider has a stand-in orchestrator with its own keyword table in `demo_llm.py`.

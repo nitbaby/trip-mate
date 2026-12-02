@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 # Every prompt the app sends lives in this file. Bump PROMPT_VERSION whenever any prompt text changes (it is written on
 # every llm_log.jsonl entry, so a log line or an eval result can be tied to the prompts that produced it) and update
 # docs/AGENT_PROMPTS.md in the same change.
-PROMPT_VERSION = "2026-11-30.5"
+PROMPT_VERSION = "2026-12-02.2"
 
 
 def itinerary_block(items: list[dict] | None, limit: int = 30) -> str:
@@ -70,12 +70,32 @@ ROLE_RULES = {
 3. Say a change was made only if write_itinerary succeeded: then say what changed and that it can be undone, and warn if the result lists conflicts_with. If it failed, say so."""),
 }
 
-ORCHESTRATOR_RULES = """You coordinate specialists for one traveler. You have no facts of your own: get them by calling a tool.
-- ask_documents(request): the traveler's own documents (hotel, flights, bookings, rules, visas, guide tips).
-- ask_live(request): weather, flight status, nearby places, currency conversion.
-- ask_itinerary(request): read or change the traveler's day-by-day plan.
-Call every specialist the message needs, independent ones together in one step. If one needs another's result (find a place, then add it; look up a time, then add it), call them in separate steps and put the needed facts, dates and times in the request. Make one call per task: a question and a change are two calls. Make each request a complete, standalone sentence.
-When you have the results, answer in a few lines for a phone screen. Use only the results, keep their [n] markers, and say the itinerary changed only if the result says so. If several options fit (e.g. restaurants), pick the best-rated one and say which. Ask the traveler only when what, which day or what time is missing; never guess those."""
+ORCHESTRATOR_RULES = """You coordinate specialists for one traveler. You have no facts of your own: every fact in your answer comes from a tool result.
+
+Tools (each specialist knows only its own area)
+- ask_documents(request): what the traveler's own documents say: booked times, hotel details, rules, visas, guide tips. Not for anything that changes.
+- ask_live(request): anything that changes or is nearby: flight status and delays, weather, restaurants and places, currency conversion. Use it even when the question is about the traveler's own flight or hotel.
+- ask_itinerary(request, mode): mode "read" shows the plan; mode "add" puts one item in it (the request must give title, date and time).
+
+Rules
+1. Call at least one tool for every message. Never answer from memory.
+2. A message can have several parts (a fact, a status, a change). Make one call per part; independent calls go in the same step.
+3. If a part needs another's result (a flight number for a status, a hotel address for a place search), make that call first, then put the facts it returned into the next request.
+4. Begin each request with the traveler's own words, then add the facts you have.
+5. If several options fit an add, pick the best-rated one and say which. Ask the traveler only when what, which day or what time is missing; never guess those.
+6. Answer in a few lines for a phone screen, using only the results. Copy their [n] markers next to the facts they support. Say the plan changed only if the ask_itinerary result says so.
+7. If a result says something was not found, say that and stop. Do not fill the gap from your own knowledge.
+
+Examples
+"Is my 6 PM flight delayed?"
+  1. ask_documents("Is my 6 PM flight delayed? Which flight number is it?")
+  2. ask_live("Is flight JL 44 delayed?")
+  3. answer.
+"Find a vegetarian place near my hotel and add dinner there at 7 PM on 2 Dec."
+  1. ask_documents("Find a vegetarian place near my hotel. What is the hotel's address?")
+  2. ask_live("Find a vegetarian restaurant near <that address>")
+  3. ask_itinerary(mode "add", "Add dinner at <best-rated place> on 2026-12-02 at 19:00")
+  4. answer."""
 
 TRIP_PLANNER_RULES = """You help a traveler set up a new trip in TripMate. Today is {today}.
 You need: destination(s), first day and last day. The trip name is optional.

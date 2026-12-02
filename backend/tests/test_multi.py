@@ -2,10 +2,9 @@ import json
 import time
 
 import pytest
-from app.agent.router import matched_any, route
 from app.agent.verify import failed_claims, numbers_present, parse_verdicts, verify_citations
 
-from tests.fakes import ScriptedLLM
+from tests.fakes import ScriptedLLM, Via
 from tests.test_agent import HOTEL, Q_HOTEL, RULES, types
 
 FLIGHT = (b"Passenger: A\nFlight: JL 44\nDeparts: London Heathrow, 30 November 2026, 6:00 PM\n"
@@ -25,8 +24,9 @@ def trip(client):
     return tid
 
 
-def chat(client, tid, message, llm, cid=None):
-    client.app.state.llm = llm
+def chat(client, tid, message, llm, cid=None, via="docs"):
+    """`via` = the one specialist a stand-in orchestrator calls (docs, live, itinerary, add); via=None passes `llm` through unchanged."""
+    client.app.state.llm = Via(llm, via) if via else llm
     events = []
     with client.stream("POST", f"/api/trips/{tid}/chat", json={"message": message, "conversationId": cid}) as r:
         assert r.status_code == 200
@@ -46,28 +46,6 @@ def test_verifier_marker_after_an_attribution_sentence_and_iso_dates():
     assert verify_citations(wrong, refs) == {"1": False}  # the previous sentence is checked too: a wrong number still fails
     assert verify_citations("The flight departs on 2026-11-30 at 6:00 PM [2].", refs) == {"2": True}
     assert verify_citations("The flight departs on 2026-11-29 at 6:00 PM [2].", refs) == {"2": False}
-
-
-# ---------- router ----------
-@pytest.mark.parametrize("q,expected", [
-    ("What time is check-out, and does the hotel include breakfast?", ["docs"]),
-    ("Is my 6 PM flight delayed?", ["live"]),
-    ("What's the rule for bringing medication into Japan?", ["docs"]),
-    ("Find a vegetarian place near my hotel that's open now.", ["live"]),
-    ("Add a dinner reservation at 8 PM to tomorrow's itinerary.", ["itinerary"]),
-    ("What's on my itinerary today?", ["itinerary"]),
-    ("What's the weather in Tokyo and what's the check-out time?", ["docs", "live"]),
-    ("hi", ["docs"]),
-    ("What is the Wi-Fi password at the airport lounge?", ["docs"]),
-    # found by the eval set: "rain" used to match inside "trains", and guide/flight-document questions went to live only
-    ("When do the trains stop running at night?", ["docs"]),
-    ("Which terminal do I fly from at Heathrow?", ["docs", "live"]),
-    ("Any tips for eating vegetarian in Tokyo?", ["docs", "live"]),
-    ("How heavy can my checked bag be?", ["docs"]),
-    ("Will it rain tomorrow?", ["live"]),
-])
-def test_router(q, expected):
-    assert route(q) == expected
 
 
 # ---------- verifier ----------
@@ -108,9 +86,14 @@ def test_verifier_real_gemini_answers():
 
 
 # ---------- single specialist ----------
+def specialists(ev):
+    """The specialist agents that ran, in order (the orchestrator's own steps left out)."""
+    return [e["agent"] for e in ev if e["type"] == "agent_start" and e["agent"] != "orchestrator"]
+
+
 def _hash_friendly_prefetch(monkeypatch):
     """Tests use the hash embedder, which scores long natural-language queries low: prefetch a keyword query instead."""
-    monkeypatch.setattr("app.agent.loop._prefetch", lambda agent, msg: ("search_docs", {"query": Q_HOTEL}) if agent == "docs" else None)
+    monkeypatch.setattr("app.agent.loop._prefetch", lambda agent, msg, mode="": ("search_docs", {"query": Q_HOTEL}) if agent == "docs" else None)
 
 
 def test_docs_agent_answers_directly_with_verified_citation(client, trip, monkeypatch):
@@ -118,13 +101,13 @@ def test_docs_agent_answers_directly_with_verified_citation(client, trip, monkey
     llm = ScriptedLLM([{"text": "Check-out is 11:00 AM and breakfast is included [1]."}])  # search_docs is prefetched
     ev = chat(client, trip, "What time is check-out, and does the hotel include breakfast?", llm)
     t = types(ev)
-    assert t[0] == "agent_start" and ev[0]["agent"] == "docs" and ev[0]["label"] == "Documents agent"
+    assert specialists(ev) == ["docs"] and next(e for e in ev if e.get("agent") == "docs")["label"] == "Documents agent"
     assert all(e.get("agent") == "docs" for e in ev if e["type"] in ("tool_start", "tool_result"))
     assert "agent_end" in t and t[-1] == "done"
     assert next(e for e in ev if e["type"] == "verified") == {"type": "verified", "checked": 1, "unsupported": 0}
     assert "citation" in t and next(e for e in ev if e["type"] == "confidence")["level"] == "high"
     done = ev[-1]
-    assert done["llmCalls"] == 1 and done["toolCalls"] == 1  # prefetched search, no router/composer calls
+    assert done["llmCalls"] == 3 and done["toolCalls"] == 1  # prefetched search; the docs agent answers; two orchestrator steps
     # the docs agent only sees its own tool, with a role-specific prompt
     assert [t["name"] for t in llm.calls[0]["tools"]] == ["search_docs"]
     assert "Documents agent" not in llm.calls[0]["system"] and "documents agent" in llm.calls[0]["system"]
@@ -176,11 +159,11 @@ def test_unsupported_citation_is_dropped_and_confidence_lowered(client, trip):
 def test_live_agent_has_live_tools_and_docs_lookup(client, trip):
     llm = ScriptedLLM([{"tools": [("get_flight_status", {"flight_number": "JL44", "date": "2026-11-30"})]},
                        {"text": "JL 44 is delayed by 35 minutes."}])
-    ev = chat(client, trip, "Is my 6 PM flight delayed?", llm)
-    assert ev[0]["agent"] == "live"
+    ev = chat(client, trip, "Is my 6 PM flight delayed?", llm, via="live")
+    assert specialists(ev) == ["live"]
     assert {t["name"] for t in llm.calls[0]["tools"]} == {"search_docs", "get_flight_status", "get_weather",
                                                               "search_places", "convert_currency"}
-    assert [e["summary"] for e in ev if e["type"] == "tool_result"][1] == "JL44 delayed by 35 min"
+    assert [e["summary"] for e in ev if e["type"] == "tool_result"] == ["JL44 delayed by 35 min"]  # the live agent is not prefetched: the orchestrator chains lookups
 
 
 def test_agent_cannot_call_tools_outside_its_allowlist(client, trip):
@@ -198,8 +181,8 @@ def test_itinerary_agent_writes_with_undo(client, trip):
     llm = ScriptedLLM([{"tools": [("write_itinerary", {"action": "create", "type": "reservation", "title": "Dinner",
                                                       "start_at": "2026-12-02T20:00:00"})]},
                        {"text": "Added dinner. You can undo it."}])
-    ev = chat(client, trip, "Add a dinner reservation at 8 PM tomorrow", llm)
-    assert ev[0]["agent"] == "itinerary"
+    ev = chat(client, trip, "Add a dinner reservation at 8 PM tomorrow", llm, via="add")
+    assert specialists(ev) == ["itinerary"]
     assert llm.calls[0]["force_tool"] == "write_itinerary" and llm.calls[1]["force_tool"] is None  # forced on step 1 only
     up = next(e for e in ev if e["type"] == "itinerary_updated")
     assert client.post(f"/api/trips/{trip}/undo/{up['undoId']}").status_code == 200
@@ -224,14 +207,14 @@ def test_docs_agent_searches_even_if_the_model_would_not(client, trip):
     llm = ScriptedLLM([{"text": "I couldn't find it in your documents."}])
     ev = chat(client, trip, "What is the wifi password at the airport lounge?", llm)
     names = [e["name"] for e in ev if e["type"] == "tool_start"]
-    assert names == ["search_docs"] and ev[-1]["llmCalls"] == 1
+    assert names == ["search_docs"] and ev[-1]["llmCalls"] == 3  # the specialist's answer + two orchestrator steps; the search is prefetched
 
 
 def test_failed_itinerary_write_is_never_reported_as_done(client, trip):
     llm = ScriptedLLM([{"tools": [("write_itinerary", {"action": "create", "type": "reservation",
                                                       "start_at": "2026-12-02T20:00:00"})]},  # no title: rejected
                        {"text": "I've added dinner at 8 PM to your itinerary."}])  # the model lies
-    ev = chat(client, trip, "Add dinner at 8 PM tomorrow to my itinerary", llm)
+    ev = chat(client, trip, "Add dinner at 8 PM tomorrow to my itinerary", llm, via="add")
     assert [e for e in ev if e["type"] == "tool_result"][-1]["ok"] is False
     said = "".join(e["text"] for e in ev if e["type"] == "token")
     assert "NOT changed" in said
@@ -249,7 +232,7 @@ def test_claiming_a_change_without_any_write_gets_a_warning(client, trip):
 def test_an_add_request_that_writes_nothing_is_flagged_even_if_the_text_does_not_claim_it(client, trip):
     """Seen with Mistral-7B: it printed the call as text ("write_itinerary(...)") and described the change without making it."""
     llm = ScriptedLLM([{"text": 'I will create it:\n```\nwrite_itinerary(action="create", title="India Gate")\n```'}] * 5)
-    ev = chat(client, trip, "Can you add a plan for India Gate visit at 4 pm on Feb 10th?", llm)
+    ev = chat(client, trip, "Can you add a plan for India Gate visit at 4 pm on Feb 10th?", llm, via="add")
     assert "NOT changed" in "".join(e["text"] for e in ev if e["type"] == "token")
     assert client.get(f"/api/trips/{trip}/itinerary").json() == []
 
@@ -257,7 +240,7 @@ def test_an_add_request_that_writes_nothing_is_flagged_even_if_the_text_does_not
 def test_an_empty_model_reply_is_reported_not_saved_as_blank(client, trip):
     """Seen with a gateway that streamed nothing back: the user got an empty message and no explanation."""
     llm = ScriptedLLM([{"text": ""}] * 5)  # the forced write is retried once, so one more model call than before
-    ev = chat(client, trip, "Can you add a plan for India Gate visit at 4 pm on Feb 10th?", llm, cid="empty1")
+    ev = chat(client, trip, "Can you add a plan for India Gate visit at 4 pm on Feb 10th?", llm, cid="empty1", via="add")
     said = "".join(e["text"] for e in ev if e["type"] == "token")
     assert "returned no answer" in said and "NOT changed" in said and ev[-1]["type"] == "done"
     msgs = client.get(f"/api/trips/{trip}/conversations/empty1/messages").json()
@@ -268,11 +251,11 @@ def test_an_empty_model_reply_is_reported_not_saved_as_blank(client, trip):
 
 def test_failed_add_attempts_are_not_sent_back_to_the_model(client, trip):
     """Found live with Mistral-7B: after a failed add, every retry in the same chat copied the earlier failed reply."""
-    chat(client, trip, "Can you add a plan for India Gate visit at 4 pm on Feb 10th?", ScriptedLLM([{"text": ""}] * 5), cid="retry1")
+    chat(client, trip, "Can you add a plan for India Gate visit at 4 pm on Feb 10th?", ScriptedLLM([{"text": ""}] * 5), cid="retry1", via="add")
     llm = ScriptedLLM([{"tools": [("write_itinerary", {"action": "create", "type": "activity", "title": "Sarojini Market",
                                                       "start_at": "2026-12-03T10:00:00"})]},
                        {"text": "Added Sarojini Market."}])
-    ev = chat(client, trip, "Can you add a plan for Sarojini Market visit on Dec 3rd?", llm, cid="retry1")
+    ev = chat(client, trip, "Can you add a plan for Sarojini Market visit on Dec 3rd?", llm, cid="retry1", via="add")
     sent = json.dumps(llm.calls[0]["messages"])
     assert "India Gate" not in sent and "returned no answer" not in sent  # the failed exchange is not in the model's context
     assert any(e["type"] == "itinerary_updated" for e in ev)
@@ -284,17 +267,8 @@ def test_a_real_write_has_no_warning(client, trip):
     llm = ScriptedLLM([{"tools": [("write_itinerary", {"action": "create", "type": "reservation", "title": "Dinner",
                                                       "start_at": "2026-12-02T20:00:00"})]},
                        {"text": "I've added dinner at 8 PM to your itinerary."}])
-    ev = chat(client, trip, "Add dinner at 8 PM tomorrow to my itinerary", llm)
+    ev = chat(client, trip, "Add dinner at 8 PM tomorrow to my itinerary", llm, via="add")
     assert "NOT changed" not in "".join(e["text"] for e in ev if e["type"] == "token")
-
-
-@pytest.mark.parametrize("msg,forced", [("Add dinner at 8 PM tomorrow to my itinerary", True), ("please schedule a tour on Dec 3", True),
-                                        ("What is on my itinerary tomorrow?", False), ("Cancel my dinner", False),
-                                        ("Is the hotel breakfast included?", False)])
-def test_only_explicit_add_requests_force_the_write_tool(msg, forced):
-    from app.agent.loop import _force
-    assert (_force("itinerary", msg) == "write_itinerary") is forced
-    assert _force("docs", msg) is None
 
 
 # ---------- itinerary context for every agent ----------
@@ -302,20 +276,16 @@ def test_every_agent_sees_the_travelers_itinerary(client, trip):
     client.post(f"/api/trips/{trip}/itinerary", json={"type": "activity", "title": "Japanese Garden Visit",
                                                       "start_at": "2026-12-01T10:00:00"})
     llm = ScriptedLLM([{"text": "On Dec 1 you have a Japanese Garden Visit at 10:00."}])
-    ev = chat(client, trip, "Is the weather good for my day out?", llm)  # routed to live, not itinerary
-    assert ev[0]["agent"] == "live"
+    ev = chat(client, trip, "Is the weather good for my day out?", llm, via="live")  # the live agent also sees the plan
+    assert specialists(ev) == ["live"]
     assert "Japanese Garden Visit" in llm.calls[0]["system"] and "2026-12-01 10:00" in llm.calls[0]["system"]
     assert "NOT documents" in llm.calls[0]["system"]
 
 
 def test_empty_itinerary_is_stated_and_plan_wordings_reach_the_itinerary_agent(client, trip):
     llm = ScriptedLLM([{"text": "Nothing planned yet."}])
-    ev = chat(client, trip, "What is planned for my trip on Dec 1?", llm)
-    assert ev[0]["agent"] == "itinerary" and "empty so far" in llm.calls[0]["system"]
-    for q in ["What are my travel plans?", "What should I do on December 1?", "Do I have anything booked on Dec 1?"]:
-        assert route(q) == ["itinerary"], q
-    for q in ["What time is check-out?", "Is my 6 PM flight delayed?", "What are the rules for medication?"]:
-        assert "itinerary" not in route(q), q
+    ev = chat(client, trip, "What is planned for my trip on Dec 1?", llm, via="itinerary")
+    assert specialists(ev) == ["itinerary"] and "empty so far" in llm.calls[0]["system"]
 
 
 def test_plan_questions_read_the_itinerary_first_even_after_stale_not_found_replies(client, trip):
@@ -323,36 +293,32 @@ def test_plan_questions_read_the_itinerary_first_even_after_stale_not_found_repl
                                                       "start_at": "2026-12-01T10:00:00"})
     stale = "I could not find any specific itinerary details for your trip in the provided documents."
     for _ in range(2):  # a conversation whose earlier answers were wrong
-        ev = chat(client, trip, "What is the itinerary for this trip?", ScriptedLLM([{"text": stale}]), cid="c1")
+        ev = chat(client, trip, "What is the itinerary for this trip?", ScriptedLLM([{"text": stale}]), cid="c1", via="itinerary")
     llm = ScriptedLLM([{"text": "You have a Japanese Garden Visit on Dec 1."}])
-    ev = chat(client, trip, "What is the itinerary for this trip?", llm, cid="c1")
+    ev = chat(client, trip, "What is the itinerary for this trip?", llm, cid="c1", via="itinerary")
     assert [e["name"] for e in ev if e["type"] == "tool_start"] == ["read_itinerary"]  # prefetched, before the model spoke
     last = llm.calls[0]["messages"][-1]["content"][0]["content"]
     assert "Japanese Garden Visit" in last
     assert "overrides anything said earlier" in llm.calls[0]["system"]
 
 
-def test_scheduling_requests_reach_the_itinerary_agent():
-    for q in ["Schedule a visit to Senso-ji on 2 December at 10 AM.", "Add a museum visit on Dec 3", "Book a tour for Friday"]:
-        assert route(q) == ["itinerary"], q
-
-
 def test_live_answer_without_citations_has_no_document_confidence_badge(client, trip):
     llm = ScriptedLLM([{"tools": [("get_weather", {"location": "Tokyo", "days": 1})]}, {"text": "Tokyo will be clear, 13C."}])
-    ev = chat(client, trip, "What is the weather in Tokyo for my trip?", llm)  # "my" prefetches a docs search too
+    ev = chat(client, trip, "What is the weather in Tokyo for my trip?", llm, via="live")
     assert "confidence" not in types(ev)
 
 
-def test_prefetch_query_for_my_hotel_looks_up_the_hotel_not_the_question():
+def test_prefetch_depends_on_the_agent_and_mode_not_on_keywords():
     from app.agent.loop import _prefetch
-    assert _prefetch("live", "Find a vegetarian restaurant near my hotel.") == ("search_docs", {"query": "hotel name and address"})
-    assert _prefetch("live", "Is my flight delayed?") == ("search_docs", {"query": "Is my flight delayed?"})
     assert _prefetch("docs", "What time is check-out?") == ("search_docs", {"query": "What time is check-out?"})
+    assert _prefetch("itinerary", "What is planned on 2026-12-01?", "read") == ("read_itinerary", {})
+    assert _prefetch("itinerary", "Add lunch on 2026-12-01 at 12:30", "add") is None  # an add goes straight to the forced write
+    assert _prefetch("live", "weather in Tokyo") is None
 
 
 def test_answer_from_memory_without_support_gets_an_unverified_note(client, trip, monkeypatch):
     """Found by the eval set: 'How much is the visa fee?' was answered from the model's memory with no source."""
-    monkeypatch.setattr("app.agent.loop._prefetch", lambda agent, msg: ("search_docs", {"query": "zebra quantum submarine"}) if agent == "docs" else None)
+    monkeypatch.setattr("app.agent.loop._prefetch", lambda agent, msg, mode="": ("search_docs", {"query": "zebra quantum submarine"}) if agent == "docs" else None)
     invented = "The Japan tourist visa fee is approximately 1,500 yen for a single-entry visa valid for up to ninety days, depending on nationality."
     ev = chat(client, trip, "What does Japan charge for a tourist visa?", ScriptedLLM([{"text": invented}]))
     text = "".join(e.get("text", "") for e in ev if e["type"] == "token")
@@ -360,20 +326,3 @@ def test_answer_from_memory_without_support_gets_an_unverified_note(client, trip
     honest = "I could not find the visa fee in your documents. Please check the embassy website for the current fee and the application steps."
     ev = chat(client, trip, "What does Japan charge for a tourist visa?", ScriptedLLM([{"text": honest}]))
     assert "Not found in your documents as written" not in "".join(e.get("text", "") for e in ev if e["type"] == "token")
-
-
-# ---------- when a rule settles the route (otherwise the orchestrator plans) ----------
-@pytest.mark.parametrize("q,expected", [
-    ("What's the check-out time?", True), ("hi", False), ("what is my hotel address", True), ("Is it going to rain?", True),
-    ("Any coffee shops close to my hotel?", False),  # weak docs word + proximity phrase: let the LLM decide
-    ("anything around the hotel worth seeing", False),
-    ("Is my hotel room near the station?", True),  # no proximity phrase from the list: the weak word settles it
-    ("Is there a restaurant close to my hotel?", True),  # a strong live word still settles it by rule
-])
-def test_matched_any(q, expected):
-    assert matched_any(q) is expected
-
-
-def test_a_rule_match_is_never_widened_and_a_miss_defaults_to_the_documents():
-    assert route("Will it rain tomorrow?") == ["live"]
-    assert route("Will I need a brolly in Tokyo tomorrow?") == ["docs"] and not matched_any("Will I need a brolly in Tokyo tomorrow?")

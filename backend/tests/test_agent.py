@@ -5,7 +5,7 @@ import anthropic
 import httpx
 import pytest
 
-from tests.fakes import ScriptedLLM
+from tests.fakes import ScriptedLLM, Via
 
 HOTEL = (b"Hotel: Shinjuku Granbell Hotel\nConfirmation number: GB7K2941\nPassport: P48213907\n"
          b"Check-in: 3:00 PM\nCheck-out: 11:00 AM\nBreakfast is included for up to 2 guests.\n")
@@ -17,7 +17,7 @@ Q_HOTEL = "Check-out 11:00 AM Breakfast included hotel check-in time"
 @pytest.fixture(autouse=True)
 def no_prefetch(monkeypatch):
     """These tests script the model's own tool calls turn by turn; the app's prefetch (tested in test_multi.py) would add one."""
-    monkeypatch.setattr("app.agent.loop._prefetch", lambda agent, msg: None)
+    monkeypatch.setattr("app.agent.loop._prefetch", lambda agent, msg, mode="": None)
 
 
 @pytest.fixture
@@ -33,8 +33,9 @@ def trip(client):
     return tid
 
 
-def chat(client, tid, message, llm, cid=None):
-    client.app.state.llm = llm
+def chat(client, tid, message, llm, cid=None, via="docs"):
+    """`via` = the one specialist a stand-in orchestrator calls (docs, live, itinerary, add); via=None passes `llm` through unchanged."""
+    client.app.state.llm = Via(llm, via) if via else llm
     events = []
     with client.stream("POST", f"/api/trips/{tid}/chat", json={"message": message, "conversationId": cid}) as r:
         assert r.status_code == 200
@@ -101,7 +102,7 @@ def test_invented_citation_marker_is_ignored(client, trip):
 def test_flow2_flight_status(client, trip):
     llm = ScriptedLLM([{"tools": [("get_flight_status", {"flight_number": "JL44", "date": "2026-11-30"})]},
                        {"text": "JL 44 is delayed 35 minutes."}])
-    ev = chat(client, trip, "Is my 6 PM flight delayed?", llm)
+    ev = chat(client, trip, "Is my 6 PM flight delayed?", llm, via="live")
     assert next(e for e in ev if e["type"] == "tool_result")["summary"] == "JL44 delayed by 35 min"
     assert "confidence" not in types(ev)  # live data, no document citation required
 
@@ -109,7 +110,7 @@ def test_flow2_flight_status(client, trip):
 def test_flow4_places(client, trip):
     llm = ScriptedLLM([{"tools": [("search_places", {"location": "Shinjuku Granbell Hotel", "vegetarian": True})]},
                        {"text": "Try Ain Soph."}])
-    ev = chat(client, trip, "Find a vegetarian place near my hotel", llm)
+    ev = chat(client, trip, "Find a vegetarian place near my hotel", llm, via="live")
     assert "place(s) found" in next(e for e in ev if e["type"] == "tool_result")["summary"]
 
 
@@ -117,7 +118,7 @@ def test_flow5_itinerary_write_and_undo(client, trip):
     llm = ScriptedLLM([{"tools": [("write_itinerary", {"action": "create", "type": "reservation", "title": "Dinner",
                                                        "start_at": "2026-12-02T20:00:00"})]},
                        {"text": "Added dinner. You can undo it."}])
-    ev = chat(client, trip, "Add a dinner reservation at 8 PM tomorrow", llm)
+    ev = chat(client, trip, "Add a dinner reservation at 8 PM tomorrow", llm, via="add")
     up = next(e for e in ev if e["type"] == "itinerary_updated")
     assert up["action"] == "created" and up["undoId"]
     items = client.get(f"/api/trips/{trip}/itinerary").json()
@@ -138,7 +139,7 @@ def test_model_cannot_override_trip_id(client, trip):
 def test_tool_limit_per_turn(client, trip):
     calls = [("convert_currency", {"amount": 1, "from_currency": "USD", "to_currency": "JPY"})] * 7
     llm = ScriptedLLM([{"tools": calls}, {"text": "done"}])
-    ev = chat(client, trip, "convert lots", llm)
+    ev = chat(client, trip, "convert lots", llm, via="live")
     results = [e for e in ev if e["type"] == "tool_result"]
     assert [r["ok"] for r in results] == [True] * 6 + [False]
     assert "limit" in results[-1]["summary"].lower()
@@ -150,9 +151,9 @@ def test_external_budget_per_session(client, trip, monkeypatch):
     monkeypatch.setenv("MAX_EXTERNAL_CALLS_PER_SESSION", "2")
     config.get_settings.cache_clear()
     one = {"tools": [("convert_currency", {"amount": 1, "from_currency": "USD", "to_currency": "JPY"})]}
-    ev = chat(client, trip, "convert 1 USD to JPY (a)", ScriptedLLM([one, {"text": "x"}]), cid="sess")
-    ev += chat(client, trip, "convert 1 USD to JPY (b)", ScriptedLLM([one, {"text": "x"}]), cid="sess")
-    ev += chat(client, trip, "convert 1 USD to JPY (c)", ScriptedLLM([one, {"text": "x"}]), cid="sess")
+    ev = chat(client, trip, "convert 1 USD to JPY (a)", ScriptedLLM([one, {"text": "x"}]), cid="sess", via="live")
+    ev += chat(client, trip, "convert 1 USD to JPY (b)", ScriptedLLM([one, {"text": "x"}]), cid="sess", via="live")
+    ev += chat(client, trip, "convert 1 USD to JPY (c)", ScriptedLLM([one, {"text": "x"}]), cid="sess", via="live")
     assert [e["ok"] for e in ev if e["type"] == "tool_result"] == [True, True, False]
 
 
@@ -177,11 +178,22 @@ def test_conversation_cannot_cross_trips(client, trip):
 
 def test_retryable_error_keeps_partial_text(client, trip):
     err = anthropic.APIConnectionError(request=httpx.Request("POST", "http://x"))
-    ev = chat(client, trip, "What time is check-out?", ScriptedLLM([{"text": "Partial answer here", "raise": err}]), cid="e1")
+    # one model, in call order: the orchestrator asks the documents agent, which answers, then the orchestrator streams its answer and fails
+    llm = ScriptedLLM([{"tools": [("ask_documents", {"request": "check-out time"})]}, {"text": "Check-out is 11:00 AM [1]."},
+                       {"text": "Partial answer here", "raise": err}])
+    ev = chat(client, trip, "What time is check-out?", llm, cid="e1", via=None)
     assert types(ev)[-1] == "error" and ev[-1]["retryable"] is True
     assert "done" not in types(ev)
     saved = client.get(f"/api/trips/{trip}/conversations/e1/messages").json()
     assert saved[-1]["role"] == "assistant" and saved[-1]["content"].startswith("Partial")
+
+
+def test_error_before_any_answer_text_saves_only_the_question(client, trip):
+    err = anthropic.APIConnectionError(request=httpx.Request("POST", "http://x"))
+    ev = chat(client, trip, "What time is check-out?", ScriptedLLM([{"raise": err}]), cid="e2", via=None)
+    assert types(ev)[-1] == "error" and ev[-1]["retryable"] is True
+    saved = client.get(f"/api/trips/{trip}/conversations/e2/messages").json()
+    assert [m["role"] for m in saved] == ["user"]
 
 
 def test_missing_api_key_and_unknown_trip(client, trip, monkeypatch):

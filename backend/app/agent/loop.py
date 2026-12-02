@@ -1,9 +1,7 @@
 """Agent runtime: one chat turn -> stream of typed ChatEvents (spec 5.2).
 
 One agent runner (`run_agent`) and one set of guardrails serve every flow:
-  a rule settles the question -> that specialist answers directly
-  otherwise -> the orchestrator (agent/orchestrator.py) calls specialists as tools and writes the answer
-  then, always: citation verifier. (The demo provider keeps a fixed rule route: it cannot plan.)
+  the orchestrator (agent/orchestrator.py) calls the specialists as tools and writes the answer, then the citation verifier.
 """
 import asyncio
 import json
@@ -22,7 +20,7 @@ from .llm import LLMError
 from . import llm_log
 from .prompt import role_prompt
 from .ratelimit import quota_status
-from .router import ADD_REQUEST, AGENTS, route
+from .agents import AGENTS
 from .verify import JUDGE_PROMPT, auto_cite, failed_claims, judge_input, numbers_present, parse_verdicts, verify_citations
 
 MAX_ITERATIONS = 8
@@ -126,6 +124,7 @@ class Turn:
     tool_count: int = 0
     llm_calls: int = 0
     wrote_itinerary: bool = False
+    add_requested: bool = False                                 # the orchestrator called ask_itinerary with mode "add"
     failed_write: str = ""                                      # error text of a write_itinerary call that failed (and was not retried OK)
     streamed: str = ""                                          # everything streamed to the user as tokens
 
@@ -306,20 +305,12 @@ def _strict_create(tool: dict) -> dict:
     return {**tool, "input_schema": schema}
 
 
-def _force(agent: str | None, message: str) -> str | None:
-    """Small models sometimes say they added something without calling the tool: an explicit 'add ...' request
-    forces the first step to be write_itinerary (the model still fills in the arguments)."""
-    return "write_itinerary" if agent in (None, "itinerary") and ADD_REQUEST.search(message) else None
-
-
-def _prefetch(agent: str, message: str) -> tuple[str, dict] | None:
-    """Lookups made before the model's first turn: documents for document questions (and live questions about
-    'my ...'), the itinerary for plan questions (an 'add ...' request skips it: it goes straight to the write)."""
-    if agent == "docs" or (agent == "live" and re.search(r"\bmy\b", message, re.IGNORECASE)):
-        if agent == "live" and re.search(r"\bmy (?:hotel|accommodation|stay)\b", message, re.IGNORECASE):
-            return "search_docs", {"query": "hotel name and address"}  # the question's own words would match guide text, not the booking
-        return "search_docs", {"query": message}
-    if agent == "itinerary" and not ADD_REQUEST.search(message):
+def _prefetch(agent: str, request: str, mode: str = "") -> tuple[str, dict] | None:
+    """Lookups made before the model's first turn, so a fresh result is always in front of a small model: the documents for the
+    documents agent, the plan for an itinerary "read". An itinerary "add" skips it: it goes straight to the (forced) write."""
+    if agent == "docs":
+        return "search_docs", {"query": request}
+    if agent == "itinerary" and mode == "read":
         return "read_itinerary", {}
     return None
 
@@ -348,43 +339,12 @@ async def _rescue(turn: Turn, llm, full_text: str, failed: list[str]) -> AsyncIt
     yield {"type": "_rescued", "markers": [m for m in claims if m in ok and numbers_present(claims[m], turn.refs[int(m)]["text"], turn.evidence)]}
 
 
-async def _run_direct(turn: Turn, llm, a: str, msgs: list[dict], user_message: str) -> AsyncIterator[dict]:
-    """One specialist answers the user directly (no router call result is needed, no composer)."""
-    async for ev in run_agent(turn, llm, agent=a, system=role_prompt(a, turn.trip, prefs=turn.prefs, itinerary=turn.itinerary),
-                              allowed=AGENTS[a]["tools"], messages=msgs, stream_text=True, out={},
-                              prefetch=_prefetch(a, user_message), force_first_tool=_force(a, user_message)):
-        yield ev
-
-
 async def _answer_multi(turn: Turn, llm, history: list[dict], user_message: str) -> AsyncIterator[dict]:
-    """Orchestrator (agent/orchestrator.py) for every provider except the demo stand-in, which cannot plan: it keeps a fixed rule route."""
-    msgs = [*history, {"role": "user", "content": user_message}]
-    if get_settings().llm_provider != "demo":
-        from .orchestrator import is_simple, run_orchestrator
+    """Every message goes to the orchestrator (agent/orchestrator.py); there is no keyword routing."""
+    from .orchestrator import run_orchestrator
 
-        one = is_simple(user_message)
-        if one:  # one rule settles it: the specialist answers directly, no orchestrator call
-            async for ev in _run_direct(turn, llm, one[0], msgs, user_message):
-                yield ev
-        else:
-            async for ev in run_orchestrator(turn, llm, history, user_message):
-                yield ev
-        return
-    intents = route(user_message)
-    if len(intents) == 1:
-        async for ev in _run_direct(turn, llm, intents[0], msgs, user_message):
-            yield ev
-        return
-    outs: dict[str, dict] = {a: {} for a in intents}
-    gens = [run_agent(turn, llm, agent=a, system=role_prompt(a, turn.trip, prefs=turn.prefs, itinerary=turn.itinerary), allowed=AGENTS[a]["tools"],
-                      messages=msgs, stream_text=False, out=outs[a], max_iter=SPECIALIST_ITERATIONS,
-                      prefetch=_prefetch(a, user_message), force_first_tool=_force(a, user_message)) for a in intents]
-    async for ev in _merge(gens):
+    async for ev in run_orchestrator(turn, llm, history, user_message):
         yield ev
-    text = "\n\n".join(outs[a].get("text", "").strip() or "(no answer)" for a in intents)  # no model: the answers are joined as they are
-    for w in re.findall(r"\S+\s*", text):
-        turn.streamed += w
-        yield {"type": "token", "text": w}
 
 
 async def run_turn(*, trip: dict, conversation_id: str, user_message: str, llm, hub, prefs: dict | None = None) -> AsyncIterator[dict]:
@@ -408,7 +368,7 @@ async def run_turn(*, trip: dict, conversation_id: str, user_message: str, llm, 
         async for ev in _answer_multi(turn, llm, history, user_message):
             yield ev
         claims_change = bool(CHANGE_CLAIM.search(turn.streamed))
-        asked_to_add = bool(ADD_REQUEST.search(user_message))  # an explicit "add ..." that wrote nothing is always a failure, whatever the text says
+        asked_to_add = turn.add_requested  # the orchestrator asked the itinerary agent to add something: if nothing was written it is a failure, whatever the text says
         if not turn.streamed.strip() and not turn.wrote_itinerary:  # the model (or its server) returned nothing at all
             note = ("⚠️ The assistant returned no answer"
                     + (", so the itinerary was NOT changed. Please try again, or add it in the Itinerary tab." if asked_to_add else ". Please try again."))

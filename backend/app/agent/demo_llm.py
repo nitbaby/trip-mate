@@ -9,6 +9,26 @@ from collections.abc import AsyncIterator
 from datetime import date, timedelta
 
 
+# The stand-in has no model that can plan, so it picks specialists with these keyword rules (the real app has none: the orchestrator LLM decides).
+_LIVE = re.compile(r"\bflights?\b|\bdelay(?:s|ed)?\b|\bgate\b|\bterminal\b|\bweather\b|\bforecast\b|\brain(?:ing|y)?\b|\btemperature\b|\bumbrella\b|"
+                  r"\bvegetarian\b|\bvegan\b|\brestaurants?\b|\bfood\b|\beat\b|\bnearby\b|near me|near my|open now|\bcafes?\b|\bconvert\b|"
+                  r"exchange rate|\bcurrency\b|\b(usd|jpy|eur|gbp|inr)\b|how much is", re.IGNORECASE)
+
+_ITIN = re.compile(r"\b(add|book|schedule|cancel|remove|delete|move|reschedule|change)\b.*\b(itinerary|reservation|dinner|lunch|meeting|activity|tour)\b|"
+                  r"itinerary|plan today|today's plan|what's on|my schedule|agenda|\bplans?\b|\bplanned\b|\bbooked\b|\bscheduled\b|"
+                  r"things to do|what should i do|what do i have|\bactivit(?:y|ies)\b|sightseeing", re.IGNORECASE)
+
+_ADD = re.compile(r"^\W*(?:please |can you |could you )?(?:add|schedule|book|create|put)\b|"
+                         r"\b(?:add|schedule|put)\b.{0,60}\b(?:to|on|in) (?:my |the )?(?:itinerary|schedule|plan)\b|"
+                         r"\b(?:and|also)\s+(?:also\s+)?(?:add|schedule)\b", re.IGNORECASE)
+
+_DOCS = re.compile(r"check-?\s?out|check-?\s?in|breakfast|\brules?\b|\bvisas?\b|customs|medic|policy|baggage|luggage|"
+                         r"cancellation|passport|confirmation|booking ref|wi-?fi|document|\bpdf\b|"
+                         r"\bterminal\b|\bbags?\b|\bseat|boarding|\bfly\b|outbound|return flight|\btips?\b|\bguide\b|suica|pasmo|"
+                         r"\btrains?\b|subway|metro|police|ambulance|emergency|\batm\b|tax-free|tipping", re.IGNORECASE)
+
+
+
 def _field(system: str, rx: str, default: str = "") -> str:
     m = re.search(rx, system)
     return m.group(1) if m else default
@@ -38,6 +58,10 @@ def _time(q: str) -> str:
 
 class DemoLLM:
     async def turn(self, system: str, tools: list[dict], messages: list[dict], force_tool: str | None = None) -> AsyncIterator[tuple[str, object]]:
+        if "You coordinate specialists" in system:  # stand-in orchestrator: keyword rules pick the specialists, then the answers are joined
+            async for x in self._orchestrate(messages):
+                yield x
+            return
         if "set up a new trip" in system:  # the Trips home chat: propose a trip from "... to <City> from YYYY-MM-DD to YYYY-MM-DD"
             async for x in self._new_trip(messages):
                 yield x
@@ -85,6 +109,27 @@ class DemoLLM:
         blocks = [{"type": "text", "text": text}] if text else []
         for i, (n, a) in enumerate(calls):
             blocks.append({"type": "tool_use", "id": f"demo_{abs(hash((n, i, len(messages)))) % 10**8}", "name": n, "input": a})
+        yield "final", {"content": blocks, "stop_reason": "tool_use" if calls else "end_turn"}
+
+    async def _orchestrate(self, messages: list[dict]) -> AsyncIterator[tuple[str, object]]:
+        start = max(i for i, m in enumerate(messages) if m["role"] == "user" and isinstance(m["content"], str))
+        q = messages[start]["content"]
+        results = [b for m in messages[start + 1:] if isinstance(m["content"], list) for b in m["content"] if b.get("type") == "tool_result"]
+        text, calls = "", []
+        if results:
+            text = "\n\n".join(b["content"] for b in results if not b.get("is_error"))
+        else:
+            live, add, itin = bool(_LIVE.search(q)), bool(_ADD.search(q)), bool(_ITIN.search(q))
+            if bool(_DOCS.search(q)) or not (live or itin or add):
+                calls.append(("ask_documents", {"request": q}))
+            if live:
+                calls.append(("ask_live", {"request": q}))
+            if itin or add:
+                calls.append(("ask_itinerary", {"request": q, "mode": "add" if add else "read"}))
+        for w in re.findall(r"\S+\s*", text):
+            yield "text", w
+        blocks = ([{"type": "text", "text": text}] if text else []) + [
+            {"type": "tool_use", "id": f"demo_orch_{i}", "name": n, "input": a} for i, (n, a) in enumerate(calls)]
         yield "final", {"content": blocks, "stop_reason": "tool_use" if calls else "end_turn"}
 
     async def _new_trip(self, messages: list[dict]) -> AsyncIterator[tuple[str, object]]:

@@ -64,6 +64,14 @@ describe("applyEvent", () => {
     const m = run([{ type: "trip_proposed", trip }, { type: "token", text: "Please confirm." }, { type: "done" }]);
     expect(m).toMatchObject({ proposal: trip, text: "Please confirm.", status: "done", id: "tmp" });
   });
+  it("shows the orchestrator once even though it plans in several steps", () => {
+    const m = run([
+      { type: "agent_start", agent: "orchestrator", label: "Planning the answer" }, { type: "agent_end", agent: "orchestrator" },
+      { type: "agent_start", agent: "docs", label: "Documents agent" }, { type: "agent_end", agent: "docs" },
+      { type: "agent_start", agent: "orchestrator", label: "Planning the answer" },
+    ]);
+    expect(m.agents.map((a) => `${a.name}:${a.status}`)).toEqual(["orchestrator:running", "docs:done"]);
+  });
   it("shows a wait until the next progress event, and keeps the daily quota", () => {
     let m = run([{ type: "waiting", seconds: 8, reason: "rate_limit" }]);
     expect(m.waiting).toEqual({ seconds: 8, reason: "rate_limit" });

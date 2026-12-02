@@ -23,7 +23,10 @@ def test_log_records_llm_calls_and_tool_calls(client, trip, monkeypatch):
     config.get_settings.cache_clear()
     chat(client, trip, "What time is check-out?", ScriptedLLM([{"text": "Check-out is 11:00 AM [1]."}]), cid="log1")
     rows = read_log(client)
-    llm = [r for r in rows if r["kind"] == "llm"]
+    everything = [r for r in rows if r["kind"] == "llm"]
+    assert [r["agent"] for r in everything] == ["orchestrator", "docs", "orchestrator"]  # every call is logged with its agent
+    assert all(r["prompt_version"] for r in everything)
+    llm = [r for r in everything if r["agent"] == "docs"]
     tools = [r for r in rows if r["kind"] == "tool"]
     assert len(llm) == 1 and llm[0]["agent"] == "docs" and llm[0]["conversation_id"] == "log1" and llm[0]["trip_id"] == trip
     from app.agent.prompt import PROMPT_VERSION
