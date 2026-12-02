@@ -79,6 +79,12 @@ Reading the diagram:
 
 ## 2. One chat turn (always multi-agent)
 
+A real run, step by step (the chained question "find a vegetarian restaurant near my hotel and add dinner there": hotel address from the documents, then a place search near it, then the itinerary write; 9 LLM calls, about 96 s on a local 9B model). Regenerate with `scripts/make_flow_gif.py`.
+
+![One orchestrator run: hotel address, place search, itinerary add, verification](orchestrator_flow.gif)
+
+The general flow:
+
 ```mermaid
 flowchart TD
   Q["User question + conversation id"] --> L["Load history, trip, preferences, itinerary list"]
