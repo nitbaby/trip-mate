@@ -1,7 +1,7 @@
 # TripMate: production readiness plan (AWS)
 
 **This file is the handoff for the deployment work.** A new session should be able to continue from this file plus `CLAUDE.md` and `docs/PLAN.md`.
-Written 2026-12-03 on branch `prod-readiness-plan` (cut from `orchestrator-and-chat-trip-creation`, PR #9). **Status: planning only. Nothing is deployed, no AWS resources exist, no AWS credentials have been used, and no deployment code (Dockerfile, Terraform) exists yet.**
+Written 2026-12-03 on branch `prod-readiness-plan`. It was cut from `orchestrator-and-chat-trip-creation`, whose PR #9 has since been **merged into `main`** (squash commit `af53252`; this branch was brought up to date with `main` the same day, and its code equals `main`). **Status: planning only. Nothing is deployed, no AWS resources exist, no AWS credentials have been used, and no deployment code (Dockerfile, Terraform) exists yet.**
 
 Decision already made by the user: **implement Option 1 first** (section 5). Options 2 and 3 (sections 6 and 7) are planned so the work done now carries over, and so the design lessons are captured.
 
