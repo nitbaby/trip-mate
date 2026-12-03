@@ -14,18 +14,17 @@ flowchart TB
     Ingest["<b>Ingestion pipeline</b> (background task per upload)<br/>parse PDF/TXT/MD → chunk ~450 chars → classify + key facts + mask<br/>→ embed (ONNX MiniLM, local)"]
     subgraph Runtime["<b>Agent runtime</b>"]
       direction LR
-      Router["<b>Router</b><br/>one short LLM call<br/>(rule route kept if it fails)"]
-      subgraph Spec["<b>Specialist agents</b> (own prompt + tool allowlist, run in parallel when several match)"]
+      Orch["<b>Orchestrator</b><br/>LLM loop; specialists are its tools<br/>(every message; no keyword routing)"]
+      subgraph Spec["<b>Specialist agents</b> (own prompt + tool allowlist, run in parallel when called together)"]
         direction TB
         SD["<b>Documents agent</b><br/>tools: search_docs"]
         SL["<b>Live info agent</b><br/>tools: search_docs, get_flight_status,<br/>get_weather, search_places, convert_currency"]
         SI["<b>Itinerary agent</b><br/>tools: read_itinerary, write_itinerary"]
       end
-      Agg["<b>Composer (aggregator)</b><br/>merges answers (several intents only)"]
       Ver["<b>Verifier</b><br/>citations, confidence,<br/>verify badge"]
-      Router --> SD & SL & SI
-      SD & SL & SI --> Agg --> Ver
-      SD & SL & SI -.->|"single intent: streams directly"| Ver
+      Orch -->|"ask_documents / ask_live / ask_itinerary"| SD & SL & SI
+      SD & SL & SI -->|"results back to the orchestrator, which answers"| Orch
+      Orch --> Ver
     end
     Guard["<b>Guardrails + MCP client</b><br/>trip_id injection · 6 tools/turn · 30 external calls/chat<br/>redaction · one long-lived tool subprocess"]
     LLMA["<b>LLM adapters</b><br/>OpenAI-compatible · Anthropic · demo stand-in<br/>rate limiter · retry · daily budget"]
@@ -74,19 +73,25 @@ flowchart TB
 Reading the diagram:
 - **The browser only talks to the REST/SSE layer.** Everything the model can do goes through the guardrails and the MCP tool server. The agent code reads only the chat history and the traveler's itinerary list directly (to put them in the prompt); it never reads the vector store.
 - **One backend process plus one subprocess.** The FastAPI app contains the ingestion task and the agent runtime and spawns the MCP tool server over stdio. SQLite and Chroma are files on disk; there are no database servers.
-- **Solid vs dotted arrows (specialists):** solid arrows go through the Composer (several intents matched); dotted arrows skip it and stream straight to the Verifier (single intent).
+- **Arrows:** the Orchestrator calls specialists as tools, reads their results (possibly calling more) and writes the answer, which goes to the Verifier.
 - **Agent internals** (prefetch, forced write, parallel specialists, verification) are in section 2.
 - **Not built:** offline PWA (service worker, local cache), map screen, real flight provider. Settings still shows "offline not enabled".
 
 ## 2. One chat turn (always multi-agent)
 
+A real run, step by step (the chained question "find a vegetarian restaurant near my hotel and add dinner there": hotel address from the documents, then a place search near it, then the itinerary write; 9 LLM calls, about 96 s on a local 9B model). Regenerate with `scripts/make_flow_gif.py`.
+
+![One orchestrator run: hotel address, place search, itinerary add, verification](orchestrator_flow.gif)
+
+The general flow:
+
 ```mermaid
 flowchart TD
   Q["User question + conversation id"] --> L["Load history, trip, preferences, itinerary list"]
-  L --> R["Router: docs / live / itinerary<br/>(unmatched -> docs; 'add/schedule/book ...' and plan wording -> itinerary)"]
-  R -->|"one intent"| S1["Specialist runs and streams its answer to the user"]
-  R -->|"several intents"| P["Specialists run in parallel (not streamed)"]
-  P --> C["Composer (aggregator): merges, keeps [n] markers, streams the answer"]
+  L --> O["Orchestrator (LLM, max 5 steps): calls ask_documents / ask_live / ask_itinerary(mode read|add),<br/>reads the results, may call more (a later call can use an earlier answer), then answers"]
+  O --> P["Specialists run (parallel when called together; not streamed)"]
+  P --> O
+  O --> C["Final answer, keeps [n] markers, streamed as it is written"]
   subgraph Spec["Each specialist"]
     direction TB
     PF["Step 0 (no LLM): prefetch<br/>docs agent: search_docs(question)<br/>live agent, 'my ...': search_docs<br/>itinerary agent: read_itinerary"]
@@ -103,7 +108,7 @@ flowchart TD
 ```
 
 Rules worth knowing:
-- Router intents: `docs`, `live`, `itinerary`. By default (`ROUTER_MODE=llm`) one short tool-less LLM call routes every question: it picks the intents from the question plus the previous user turn, the reply is filtered to the three known agents, and if the call fails or returns nothing usable the rule route is kept. With `ROUTER_MODE=rules` the rules decide first with no LLM call, and that LLM call is made only when no rule matches at all (`matched_any`, `ROUTER_LLM_FALLBACK`; a failure then keeps the documents-agent default). The demo provider has no model, so it always uses the rules. The UI shows the call as a "router" agent step. A live-only LLM route is widened to documents + live (`widen_fallback`). In rules mode, docs-strong words (check-out, rules, visa, medication, ...) always include the documents agent. Measured on the 56-question eval (routing only, expected routes derived from each case's checks): rules alone cover the needed specialists on 49/56, rules + LLM-on-miss on 56/56, LLM every time on 56/56 (Gemini; Mistral-7B the same coverage), see `scripts/eval_router.py`.
+- Orchestrator (`agent/orchestrator.py`): every message goes to the orchestrator model; it picks the specialists, their order and what to pass between them (the prompt and tool schemas carry the decisions, there are no keyword rules). What the code guarantees whatever the model does: (1) no specialist call on the first step -> the documents agent runs (look it up, admit if absent); (2) `ask_itinerary` has a required `mode` enum: `add` forces the first itinerary step to be `write_itinerary` (retried once if the model claims the change in text without calling it), `read` prefetches the plan; an unknown mode counts as read; (3) the documents agent always prefetches `search_docs` for its request; (4) at most 5 steps, the last offers no tools; (5) after the first lookup the answer is streamed as it is written, so a failure keeps the partial text; (6) the "NOT changed" note (also when an add was requested and nothing was written), budgets, `trip_id` injection and the citation verifier are unchanged because all specialists share one `Turn`. The demo provider's stand-in orchestrator uses a small keyword table inside `demo_llm.py` (it cannot plan) and joins the answers.
 - Every agent's prompt also lists the traveler's own itinerary (marked as *not a document*, never cited) so plan questions work even when routed elsewhere.
 - Prefetching and forcing exist because small local models sometimes skip a lookup or copy an earlier "not found" reply from the history; a fresh tool result is always in front of the model.
 - Budgets (6 tools per turn, 30 external lookups per conversation), `trip_id` injection and tool allowlists are enforced by the backend, not the model.
@@ -162,8 +167,6 @@ Common behaviour: a process-wide per-minute limiter queues requests (a `waiting`
 | Variable | Values | Effect |
 |---|---|---|
 | `LLM_PROVIDER` | gemini / openai / anthropic / demo | which model backs the agents |
-| `ROUTER_MODE` | llm (default) / rules | `llm`: the LLM routes every question (one short extra request; the rule route is kept if it fails). `rules`: rules decide, LLM only on a miss. The demo provider always uses rules |
-| `ROUTER_LLM_FALLBACK` | true / false | only with `ROUTER_MODE=rules`: ask the LLM to route questions no rule matches (one extra request on a miss) |
 | `VERIFIER_LLM_RESCUE` | true / false | one batched LLM check of citations the word-overlap verifier rejected; it can only restore a citation, and every number/time in the statement must still appear in the passage |
 | `LIVE_MODE` | mock / real | fixtures vs Open-Meteo, Frankfurter, Nominatim |
 | `LIVE_FLIGHTS` | mock / real | flights stay mock even in real mode (no real provider; `real` fails clearly) |
@@ -173,4 +176,4 @@ Common behaviour: a process-wide per-minute limiter queues requests (a `waiting`
 
 ## 7. Repository map
 
-`backend/app/` (`routes/`, `services/`, `ingest/`, `agent/` = router, prompt, loop, llm, ratelimit, verify, hub, demo_llm, guardrails; `tools/` = tool implementations and providers; `vectors.py`, `confidence.py`, `db.py`, `config.py`) · `mcp-server/tripmate_mcp/` · `web/src/` (`pages/`, `components/`, `lib/` incl. the SSE reducer, `api/`) · `scripts/` (llm_check, chat_cli, inspect_rag, debug_itinerary, demo_seed, mcp_call, reindex) · `samples/` · `docs/` · `e2e/`.
+`backend/app/` (`routes/`, `services/`, `ingest/`, `agent/` = router (rules), orchestrator, trip_chat, prompt, loop, llm, ratelimit, verify, hub, demo_llm, guardrails; `tools/` = tool implementations and providers; `vectors.py`, `confidence.py`, `db.py`, `config.py`) · `mcp-server/tripmate_mcp/` · `web/src/` (`pages/`, `components/`, `lib/` incl. the SSE reducer, `api/`) · `scripts/` (llm_check, chat_cli, inspect_rag, debug_itinerary, demo_seed, mcp_call, reindex) · `samples/` · `docs/` · `e2e/`.

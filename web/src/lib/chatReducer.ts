@@ -18,7 +18,10 @@ function fold(m: AssistantMessage, e: ChatEvent): AssistantMessage {
     case "token":
       return { ...m, text: m.text + e.text };
     case "agent_start":
-      return { ...m, agents: [...m.agents, { name: e.agent, label: e.label, status: "running" }] };
+      // the orchestrator plans in several steps: one block, set running again, not a duplicate (the UI keys blocks by name)
+      return m.agents.some((a) => a.name === e.agent)
+        ? { ...m, agents: m.agents.map((a) => (a.name === e.agent ? { ...a, status: "running" } : a)) }
+        : { ...m, agents: [...m.agents, { name: e.agent, label: e.label, status: "running" }] };
     case "agent_end":
       return { ...m, agents: m.agents.map((a) => (a.name === e.agent ? { ...a, status: "done" } : a)) };
     case "verified":
@@ -40,8 +43,10 @@ function fold(m: AssistantMessage, e: ChatEvent): AssistantMessage {
       return { ...m, itinerary: [...m.itinerary, { itemId: e.itemId, action: e.action, undoId: e.undoId }] };
     case "error":
       return { ...m, status: "error", error: { message: e.message, retryable: e.retryable } };
+    case "trip_proposed":
+      return { ...m, proposal: e.trip };
     case "done":
-      return { ...m, id: e.messageId, status: "done", quota: e.quota };
+      return { ...m, id: e.messageId ?? m.id, status: "done", quota: e.quota };
   }
 }
 

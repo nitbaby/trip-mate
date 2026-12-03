@@ -10,7 +10,7 @@ from .cache import TTL, cached
 
 # Known anchor points for mock mode (sample data, approximate).
 ANCHORS = {"tokyo": (35.6762, 139.6503), "shinjuku": (35.6938, 139.7034), "shinjuku granbell hotel": (35.6954, 139.7040),
-           "shibuya": (35.6580, 139.7016)}
+           "shibuya": (35.6580, 139.7016), "kabukicho": (35.6954, 139.7040)}
 
 # name, lat, lng, rating, cuisine, vegetarian, hours "HH:MM-HH:MM" (close may be past midnight, e.g. 18:00-26:00)
 MOCK_PLACES = [
@@ -46,7 +46,7 @@ def resolve_origin(location: str, lat: float | None, lng: float | None) -> tuple
     key = location.lower().strip()
     if key in ANCHORS:
         return ANCHORS[key]
-    for k, v in ANCHORS.items():
+    for k, v in sorted(ANCHORS.items(), key=lambda kv: -len(kv[0])):  # most specific first: an address containing "Tokyo" and "Shinjuku" is Shinjuku
         if k in key:
             return v
     if get_settings().live_mode == "real":

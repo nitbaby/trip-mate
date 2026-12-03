@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timezone
 
 from ..config import get_settings
+from .prompt import PROMPT_VERSION
 
 _ctx: contextvars.ContextVar[dict | None] = contextvars.ContextVar("llm_log_ctx", default=None)
 CLIP_MESSAGE = 8000   # characters kept per message / tool result in the log
@@ -76,7 +77,7 @@ class LoggedLLM:
             raise
         finally:
             calls = [{"name": b["name"], "input": b["input"]} for b in (final or {}).get("content", []) if b.get("type") == "tool_use"]
-            write({"kind": "llm", "model": getattr(self._inner, "model", None), "seconds": round(time.monotonic() - started, 2),
+            write({"kind": "llm", "prompt_version": PROMPT_VERSION, "model": getattr(self._inner, "model", None), "seconds": round(time.monotonic() - started, 2),
                    "system": system, "tools_offered": [t["name"] for t in tools or []], "force_tool": kw.get("force_tool"),
                    "messages": [_clip(m, CLIP_MESSAGE) for m in messages], "reply_text": text, "reply_tool_calls": calls,
                    "stop_reason": (final or {}).get("stop_reason"), "error": error})

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
+import NewTripChat from "../components/NewTripChat";
 import { Button, ErrorNote, Spinner, field, label } from "../components/ui";
 
 const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -38,8 +39,10 @@ export default function TripsPage() {
       </ul>
       {trips.data?.length === 0 && <p className="py-6 text-center text-slate-500">No trips yet. Create your first one.</p>}
 
+      <NewTripChat />
+
       {!creating ? (
-        <Button className="mt-4 w-full" onClick={() => setCreating(true)}>New trip</Button>
+        <Button variant="ghost" className="mt-4 w-full" onClick={() => setCreating(true)}>New trip (form)</Button>
       ) : (
         <form onSubmit={submit} className="mt-4 space-y-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <h2 className="font-semibold">New trip</h2>

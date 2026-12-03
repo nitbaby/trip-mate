@@ -31,6 +31,22 @@ export async function* streamChat(
     if ((e as Error).name === "AbortError") throw e;
     throw new ApiError("EXTERNAL_UNAVAILABLE", "Can't reach the TripMate server.", true);
   }
+  yield* readEvents(res);
+}
+
+/** Chat on the Trips home screen: set up a new trip. The client keeps the history and sends it each time. */
+export async function* streamNewTripChat(messages: { role: "user" | "assistant"; content: string }[], signal: AbortSignal): AsyncGenerator<ChatEvent> {
+  let res: Response;
+  try {
+    res = await fetch("/api/chat", { method: "POST", signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ messages }) });
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e;
+    throw new ApiError("EXTERNAL_UNAVAILABLE", "Can't reach the TripMate server.", true);
+  }
+  yield* readEvents(res);
+}
+
+async function* readEvents(res: Response): AsyncGenerator<ChatEvent> {
   if (!res.ok || !res.body) throw await errorFrom(res);
   const reader = res.body.getReader();
   const dec = new TextDecoder();

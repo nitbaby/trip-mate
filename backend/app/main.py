@@ -21,7 +21,7 @@ app = FastAPI(title="TripMate API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["*"], allow_headers=["*"])
 errors.install(app)
-for r in (trips.router, documents.router, itinerary.router, live.router, chat.router):
+for r in (trips.router, documents.router, itinerary.router, live.router, chat.router, chat.new_trip_router):
     app.include_router(r)
 
 

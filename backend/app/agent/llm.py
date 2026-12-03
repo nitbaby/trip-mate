@@ -103,6 +103,7 @@ class OpenAICompatLLM:
                                          timeout=httpx.Timeout(read_timeout, connect=10.0))
         self.model, self.max_tokens, self.provider = model, max_tokens, provider_name
         self.reasoning_effort = reasoning_effort
+        self.gemini = provider_name == "Gemini"  # Gemini-only message quirks (thought signatures); not implied by reasoning_effort
         self.limits, self._sleep = limits, sleep
         self._required_ok = True  # flips to False once the server turns out not to honour tool_choice=required
 
@@ -187,7 +188,7 @@ class OpenAICompatLLM:
             try:
                 stream = await self.client.chat.completions.create(
                     model=self.model, max_tokens=self.max_tokens, temperature=0.2, stream=True,
-                    messages=to_openai_messages(system, messages, gemini=bool(self.reasoning_effort)), tools=to_openai_tools(tools) or openai.NOT_GIVEN,
+                    messages=to_openai_messages(system, messages, gemini=self.gemini), tools=to_openai_tools(tools) or openai.NOT_GIVEN,
                     reasoning_effort=self.reasoning_effort or openai.NOT_GIVEN,
                     tool_choice=choice)
                 async for chunk in stream:
@@ -211,7 +212,7 @@ class OpenAICompatLLM:
                     if ch.finish_reason:
                         finish = ch.finish_reason
                 if choice == "required" and not text and not calls:
-                    # Some servers (vLLM with a Mistral tool parser) accept tool_choice=required but stream nothing back:
+                    # Some servers (e.g. vLLM with its Mistral tool parser) accept tool_choice=required but stream nothing back:
                     # only one tool is offered on a forced step, so plain "auto" is a safe fallback.
                     self._required_ok = False
                     continue
@@ -347,6 +348,7 @@ def build_llm(s: Settings):
     if s.llm_provider == "openai" and s.llm_api_key and s.llm_model and s.llm_base_url:
         return OpenAICompatLLM(s.llm_api_key, s.llm_model, s.llm_base_url, provider_name="The LLM provider",
                                limits=resolve_limits(s), read_timeout=s.llm_timeout_seconds,
+                               reasoning_effort=s.llm_reasoning_effort or None,  # e.g. "none" turns Qwen3 thinking off on Ollama
                                extra_headers=parse_extra_headers(s.llm_extra_headers))
     if s.llm_provider == "anthropic" and s.anthropic_api_key:
         return AnthropicLLM(s.anthropic_api_key, s.anthropic_model)

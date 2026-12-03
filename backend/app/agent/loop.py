@@ -1,8 +1,7 @@
 """Agent runtime: one chat turn -> stream of typed ChatEvents (spec 5.2).
 
-Two modes share the same agent runner and guardrails:
-  single: one agent with all tools (the original design)
-  multi:  router -> specialist agents (parallel if more than one) -> composer -> citation verifier
+One agent runner (`run_agent`) and one set of guardrails serve every flow:
+  the orchestrator (agent/orchestrator.py) calls the specialists as tools and writes the answer, then the citation verifier.
 """
 import asyncio
 import json
@@ -19,9 +18,9 @@ from ..services.itinerary import list_items
 from .guardrails import EXTERNAL_TOOLS, LABELS, summarize, verify_reason
 from .llm import LLMError
 from . import llm_log
-from .prompt import composer_prompt, role_prompt
+from .prompt import role_prompt
 from .ratelimit import quota_status
-from .router import ADD_REQUEST, AGENTS, ROUTER_PROMPT, matched_any, parse_intents, route, widen_fallback
+from .agents import AGENTS
 from .verify import JUDGE_PROMPT, auto_cite, failed_claims, judge_input, numbers_present, parse_verdicts, verify_citations
 
 MAX_ITERATIONS = 8
@@ -125,6 +124,7 @@ class Turn:
     tool_count: int = 0
     llm_calls: int = 0
     wrote_itinerary: bool = False
+    add_requested: bool = False                                 # the orchestrator called ask_itinerary with mode "add"
     failed_write: str = ""                                      # error text of a write_itinerary call that failed (and was not retried OK)
     streamed: str = ""                                          # everything streamed to the user as tokens
 
@@ -147,6 +147,7 @@ async def run_agent(turn: Turn, llm, *, agent: str | None, system: str, allowed:
     messages = list(messages)
     accumulated, last_text = "", ""
     exhausted = True
+    force_pending, nudged = force_first_tool, False   # the forced first step is retried once if the model answers in text instead
     for it in range(max_iter):
         final, last_text = None, ""
         if it == 0 and prefetch and any(t["name"] == prefetch[0] for t in tools):
@@ -156,24 +157,38 @@ async def run_agent(turn: Turn, llm, *, agent: str | None, system: str, allowed:
                                   "input": prefetch[1], "synthetic": True}], "stop_reason": "tool_use"}
         else:
             turn.llm_calls += 1
-        forced = {"force_tool": force_first_tool} if it == 0 and force_first_tool and any(t["name"] == force_first_tool for t in tools) else {}
+        forced = {"force_tool": force_pending} if force_pending and any(t["name"] == force_pending for t in tools) else {}
         # the forced step offers only that tool: servers differ in how strictly they honour a named tool_choice
-        call_tools = [_strict_create(t) for t in tools if t["name"] == force_first_tool] if forced else tools
+        call_tools = [_strict_create(t) for t in tools if t["name"] == force_pending] if forced else tools
         async for kind, payload in (_none() if final else llm.turn(system, call_tools, messages, **forced)):
             if kind == "wait":  # the adapter is queued for the rate limit or backing off: tell the UI
                 yield {"type": "waiting", **payload, **tag}
             elif kind == "text":
                 last_text += payload
                 accumulated += payload
-                if stream_text:
+                if stream_text and not forced:  # a forced step should be a tool call: its text is held back (it may be a false "I added it")
                     turn.streamed += payload
                     yield {"type": "token", "text": payload}
             else:
                 final = payload
         if final is None:
             raise RuntimeError("LLM returned no final message")
-        messages.append({"role": "assistant", "content": final["content"]})
         tool_uses = [b for b in final["content"] if b["type"] == "tool_use"]
+        if forced and not tool_uses and not nudged and CHANGE_CLAIM.search(last_text):
+            # the model wrote prose claiming the change instead of calling the tool (small models do, esp. when the message also asks
+            # a question): drop that text and ask once more. A reply that asks for missing details is NOT retried: it is the right answer.
+            nudged = True
+            accumulated = ""
+            last = messages[-1]
+            if last["role"] == "user" and isinstance(last["content"], str):
+                messages[-1] = {**last, "content": last["content"] + f"\n\n(Call {force_pending} now with the details above. Do not answer in text.)"}
+            continue
+        if forced and not tool_uses and stream_text and last_text:  # still no call: show what the model said (the NOT-changed note follows)
+            turn.streamed += last_text
+            yield {"type": "token", "text": last_text}
+        messages.append({"role": "assistant", "content": final["content"]})
+        if tool_uses:
+            force_pending = None
         if not tool_uses:
             exhausted = False
             break
@@ -290,51 +305,14 @@ def _strict_create(tool: dict) -> dict:
     return {**tool, "input_schema": schema}
 
 
-def _force(agent: str | None, message: str) -> str | None:
-    """Small models sometimes say they added something without calling the tool: an explicit 'add ...' request
-    forces the first step to be write_itinerary (the model still fills in the arguments)."""
-    return "write_itinerary" if agent in (None, "itinerary") and ADD_REQUEST.search(message) else None
-
-
-def _prefetch(agent: str, message: str) -> tuple[str, dict] | None:
-    """Lookups made before the model's first turn: documents for document questions (and live questions about
-    'my ...'), the itinerary for plan questions (an 'add ...' request skips it: it goes straight to the write)."""
-    if agent == "docs" or (agent == "live" and re.search(r"\bmy\b", message, re.IGNORECASE)):
-        if agent == "live" and re.search(r"\bmy (?:hotel|accommodation|stay)\b", message, re.IGNORECASE):
-            return "search_docs", {"query": "hotel name and address"}  # the question's own words would match guide text, not the booking
-        return "search_docs", {"query": message}
-    if agent == "itinerary" and not ADD_REQUEST.search(message):
+def _prefetch(agent: str, request: str, mode: str = "") -> tuple[str, dict] | None:
+    """Lookups made before the model's first turn, so a fresh result is always in front of a small model: the documents for the
+    documents agent, the plan for an itinerary "read". An itinerary "add" skips it: it goes straight to the (forced) write."""
+    if agent == "docs":
+        return "search_docs", {"query": request}
+    if agent == "itinerary" and mode == "read":
         return "read_itinerary", {}
     return None
-
-
-async def _route(turn: Turn, llm, history: list[dict], user_message: str) -> AsyncIterator[dict]:
-    """Yields events, then finally {"type": "_intents", "intents": [...]} (internal, not sent to the client).
-    Rules first; the LLM is asked only when no rule matched (ROUTER_MODE=llm: asked every time). Any LLM failure keeps the rules' answer."""
-    intents = route(user_message)
-    s = get_settings()
-    always = s.router_mode == "llm"
-    if s.llm_provider == "demo" or not (always or (s.router_llm_fallback and not matched_any(user_message))):
-        yield {"type": "_intents", "intents": intents}
-        return
-    yield {"type": "agent_start", "agent": "router", "label": "Understanding the question"}
-    llm_log.set_context(agent="router")
-    turn.llm_calls += 1
-    prev = next((m["content"] for m in reversed(history) if m["role"] == "user" and isinstance(m["content"], str)), None)
-    ask = f"Previous question: {prev}\n\nLatest message: {user_message}" if prev else f"Latest message: {user_message}"
-    text = ""
-    try:
-        async for kind, payload in llm.turn(ROUTER_PROMPT, [], [{"role": "user", "content": ask}]):
-            if kind == "wait":
-                yield {"type": "waiting", **payload, "agent": "router"}
-            elif kind == "text":
-                text += payload
-        if not always or re.search(r"\{.*\}", text, re.DOTALL):  # in llm mode an unusable reply keeps the rules' route
-            intents = widen_fallback(parse_intents(text))
-    except LLMError:
-        pass  # the specialist call will report a real provider problem itself; routing just keeps the default
-    yield {"type": "agent_end", "agent": "router"}
-    yield {"type": "_intents", "intents": intents}
 
 
 async def _rescue(turn: Turn, llm, full_text: str, failed: list[str]) -> AsyncIterator[dict]:
@@ -362,43 +340,11 @@ async def _rescue(turn: Turn, llm, full_text: str, failed: list[str]) -> AsyncIt
 
 
 async def _answer_multi(turn: Turn, llm, history: list[dict], user_message: str) -> AsyncIterator[dict]:
-    intents: list[str] = ["docs"]
-    async for ev in _route(turn, llm, history, user_message):
-        if ev["type"] == "_intents":
-            intents = ev["intents"]
-        else:
-            yield ev
-    msgs = [*history, {"role": "user", "content": user_message}]
-    if len(intents) == 1:  # the specialist answers the user directly: no extra composer call
-        a = intents[0]
-        async for ev in run_agent(turn, llm, agent=a, system=role_prompt(a, turn.trip, prefs=turn.prefs, itinerary=turn.itinerary),
-                                  allowed=AGENTS[a]["tools"], messages=msgs, stream_text=True, out={},
-                                  prefetch=_prefetch(a, user_message), force_first_tool=_force(a, user_message)):
-            yield ev
-        return
-    outs: dict[str, dict] = {a: {} for a in intents}
-    gens = [run_agent(turn, llm, agent=a, system=role_prompt(a, turn.trip, prefs=turn.prefs, itinerary=turn.itinerary), allowed=AGENTS[a]["tools"],
-                      messages=msgs, stream_text=False, out=outs[a], max_iter=SPECIALIST_ITERATIONS,
-                      prefetch=_prefetch(a, user_message), force_first_tool=_force(a, user_message)) for a in intents]
-    async for ev in _merge(gens):
+    """Every message goes to the orchestrator (agent/orchestrator.py); there is no keyword routing."""
+    from .orchestrator import run_orchestrator
+
+    async for ev in run_orchestrator(turn, llm, history, user_message):
         yield ev
-    findings = "\n\n".join(f"[{AGENTS[a]['label']}]\n{outs[a].get('text', '').strip() or '(no answer)'}" for a in intents)
-    yield {"type": "agent_start", "agent": "composer", "label": "Composing the answer"}
-    llm_log.set_context(agent="composer")
-    turn.llm_calls += 1
-    final = None
-    async for kind, payload in llm.turn(composer_prompt(turn.trip, turn.prefs), [],
-                                        [{"role": "user", "content": f"Question: {user_message}\n\nSpecialist answers:\n\n{findings}"}]):
-        if kind == "wait":
-            yield {"type": "waiting", **payload, "agent": "composer"}
-        elif kind == "text":
-            turn.streamed += payload
-            yield {"type": "token", "text": payload}
-        else:
-            final = payload
-    if final is None:
-        raise RuntimeError("LLM returned no final message")
-    yield {"type": "agent_end", "agent": "composer"}
 
 
 async def run_turn(*, trip: dict, conversation_id: str, user_message: str, llm, hub, prefs: dict | None = None) -> AsyncIterator[dict]:
@@ -422,7 +368,7 @@ async def run_turn(*, trip: dict, conversation_id: str, user_message: str, llm, 
         async for ev in _answer_multi(turn, llm, history, user_message):
             yield ev
         claims_change = bool(CHANGE_CLAIM.search(turn.streamed))
-        asked_to_add = bool(ADD_REQUEST.search(user_message))  # an explicit "add ..." that wrote nothing is always a failure, whatever the text says
+        asked_to_add = turn.add_requested  # the orchestrator asked the itinerary agent to add something: if nothing was written it is a failure, whatever the text says
         if not turn.streamed.strip() and not turn.wrote_itinerary:  # the model (or its server) returned nothing at all
             note = ("⚠️ The assistant returned no answer"
                     + (", so the itinerary was NOT changed. Please try again, or add it in the Itinerary tab." if asked_to_add else ". Please try again."))

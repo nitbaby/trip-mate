@@ -59,6 +59,19 @@ describe("applyEvent", () => {
     expect(m.tools[0]).toMatchObject({ agent: "docs", status: "ok" });
     expect(m.verification).toEqual({ checked: 2, unsupported: 1 });
   });
+  it("keeps a proposed trip from the new-trip chat and tolerates a done without a message id", () => {
+    const trip = { name: "Tokyo trip", destinations: ["Tokyo"], start_date: "2026-12-10", end_date: "2026-12-17", timezone: "Asia/Tokyo" };
+    const m = run([{ type: "trip_proposed", trip }, { type: "token", text: "Please confirm." }, { type: "done" }]);
+    expect(m).toMatchObject({ proposal: trip, text: "Please confirm.", status: "done", id: "tmp" });
+  });
+  it("shows the orchestrator once even though it plans in several steps", () => {
+    const m = run([
+      { type: "agent_start", agent: "orchestrator", label: "Planning the answer" }, { type: "agent_end", agent: "orchestrator" },
+      { type: "agent_start", agent: "docs", label: "Documents agent" }, { type: "agent_end", agent: "docs" },
+      { type: "agent_start", agent: "orchestrator", label: "Planning the answer" },
+    ]);
+    expect(m.agents.map((a) => `${a.name}:${a.status}`)).toEqual(["orchestrator:running", "docs:done"]);
+  });
   it("shows a wait until the next progress event, and keeps the daily quota", () => {
     let m = run([{ type: "waiting", seconds: 8, reason: "rate_limit" }]);
     expect(m.waiting).toEqual({ seconds: 8, reason: "rate_limit" });
