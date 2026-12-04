@@ -2,6 +2,8 @@
 
 **Read `docs/PLAN.md` first.** It is the handoff: current state, how to run things, working agreements, decisions, backlog. Requirements: `docs/tripmate_spec.md`. Architecture: `docs/ARCHITECTURE.md`. Every LLM prompt and where the LLM is used: `docs/AGENT_PROMPTS.md`.
 
+**Deploying to AWS:** read `docs/PRODUCTION_PLAN.md` (plan, decisions, tracker). Never create or change AWS resources without the user's explicit OK in that turn.
+
 ## Hard rules (details in PLAN.md section 2)
 - Never read or commit `.env` (it holds the user's keys). Never read or change `data/` except a read-only copy of `tripmate.db`.
 - The user's own servers run on :8000 (backend) and :5173 (web). Use :8010/:5180 with a temp `TRIPMATE_DATA_DIR` for your own. Use `LLM_PROVIDER=demo` for UI and e2e checks; use the real model only when the task is the model's behaviour.
